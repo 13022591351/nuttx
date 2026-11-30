@@ -2539,6 +2539,18 @@ static int mmcsd_widebus(FAR struct mmcsd_state_s *priv)
           ferr("ERROR: (MMCSD_CMD6) Setting MMC BUS width: %d\n", ret);
           return ret;
         }
+
+      /* CMD6 has an R1b response: wait for the card to exit PRG state
+       * and verify via CMD13 that SWITCH_ERROR was not asserted.
+       */
+
+      ret = mmcsd_verifystate(priv, MMCSD_R1_STATE_TRAN);
+      if (ret != OK)
+        {
+          ferr("ERROR: MMC BUS width switch failed to reach TRAN: %d\n",
+               ret);
+          return ret;
+        }
     }
 #endif /* #ifdef CONFIG_MMCSD_MMCSUPPORT */
   else if (!IS_SD(priv->type) && !IS_MMC(priv->type))
@@ -2601,6 +2613,14 @@ static int mmcsd_widebus(FAR struct mmcsd_state_s *priv)
           if (ret != OK)
             {
               ferr("ERROR: (MMCSD_CMD6) Setting MMC speed mode: %d\n", ret);
+              return ret;
+            }
+
+          ret = mmcsd_verifystate(priv, MMCSD_R1_STATE_TRAN);
+          if (ret != OK)
+            {
+              ferr("ERROR: MMC HS timing switch failed to reach TRAN: %d\n",
+                   ret);
               return ret;
             }
 
@@ -2740,6 +2760,13 @@ static int mmcsd_mmcinitialize(FAR struct mmcsd_state_s *priv)
       return ret;
     }
 
+  ret = mmcsd_verifystate(priv, MMCSD_R1_STATE_TRAN);
+  if (ret != OK)
+    {
+      ferr("ERROR: Failed to enter transfer state after CMD7: %d\n", ret);
+      return ret;
+    }
+
   /* If the hardware only supports 4-bit transfer mode then we forced to
    * attempt to setup the card in this mode before checking the ext CSD
    * register.
@@ -2813,7 +2840,12 @@ static int mmcsd_mmcinitialize(FAR struct mmcsd_state_s *priv)
 
 static int mmcsd_read_csd(FAR struct mmcsd_state_s *priv)
 {
-  uint8_t buffer[512] aligned_data(16);
+  uint8_t stack_buf[512] aligned_data(32);
+  FAR uint8_t *alloc_buf;
+  FAR uint8_t *buffer;
+#ifdef CONFIG_SDIO_DMA
+  bool use_dma;
+#endif
   int ret;
 
   DEBUGASSERT(priv != NULL);
@@ -2826,20 +2858,22 @@ static int mmcsd_read_csd(FAR struct mmcsd_state_s *priv)
       return -EPERM;
     }
 
-#if defined(CONFIG_SDIO_DMA) && defined(CONFIG_ARCH_HAVE_SDIO_PREFLIGHT)
-
-  /* If we think we are going to perform a DMA transfer, make sure that we
-   * will be able to before we commit the card to the operation.
+  /* Allocate a cache-line aligned heap buffer so DMA controllers with
+   * strict D-cache or SRAM domain requirements (e.g. STM32H7 SDMMC1 IDMA)
+   * can DMA directly; fall back to PIO if preflight still rejects it.
    */
 
-  if ((priv->caps & SDIO_CAPS_DMASUPPORTED) != 0)
+  alloc_buf = kmm_memalign(64, 512);
+  buffer    = (alloc_buf != NULL) ? alloc_buf : stack_buf;
+
+#ifdef CONFIG_SDIO_DMA
+  use_dma = ((priv->caps & SDIO_CAPS_DMASUPPORTED) != 0);
+#  ifdef CONFIG_ARCH_HAVE_SDIO_PREFLIGHT
+  if (use_dma && SDIO_DMAPREFLIGHT(priv->dev, buffer, 512) != OK)
     {
-      ret = SDIO_DMAPREFLIGHT(priv->dev, buffer, priv->blocksize);
-      if (ret != OK)
-        {
-          return ret;
-        }
+      use_dma = false;
     }
+#  endif
 #endif
 
   /* Verify that the card is ready for the transfer.  The card may still be
@@ -2853,7 +2887,7 @@ static int mmcsd_read_csd(FAR struct mmcsd_state_s *priv)
   if (ret != OK)
     {
       ferr("ERROR: Card not ready: %d\n", ret);
-      return ret;
+      goto out;
     }
 
   /* Select the block size for the card (CMD16) */
@@ -2862,7 +2896,7 @@ static int mmcsd_read_csd(FAR struct mmcsd_state_s *priv)
   if (ret != OK)
     {
       ferr("ERROR: mmcsd_setblocklen failed: %d\n", ret);
-      return ret;
+      goto out;
     }
 
   /* Configure SDIO controller hardware for the read transfer */
@@ -2873,7 +2907,7 @@ static int mmcsd_read_csd(FAR struct mmcsd_state_s *priv)
                   MMCSD_BLOCK_RDATADELAY);
 
 #ifdef CONFIG_SDIO_DMA
-  if ((priv->caps & SDIO_CAPS_DMASUPPORTED) != 0)
+  if (use_dma)
     {
       finfo("Setting up for DMA transfer.\n");
       ret = SDIO_DMARECVSETUP(priv->dev, buffer, 512);
@@ -2881,7 +2915,7 @@ static int mmcsd_read_csd(FAR struct mmcsd_state_s *priv)
         {
           finfo("SDIO_DMARECVSETUP: error %d\n", ret);
           SDIO_CANCEL(priv->dev);
-          return ret;
+          goto out;
         }
     }
   else
@@ -2901,7 +2935,7 @@ static int mmcsd_read_csd(FAR struct mmcsd_state_s *priv)
     {
       ferr("ERROR: Could not get MMC extended CSD register: %d\n", ret);
       SDIO_CANCEL(priv->dev);
-      return ret;
+      goto out;
     }
 
   /* Then wait for the data transfer to complete */
@@ -2909,21 +2943,33 @@ static int mmcsd_read_csd(FAR struct mmcsd_state_s *priv)
   ret = mmcsd_eventwait(priv, SDIOWAIT_TIMEOUT | SDIOWAIT_ERROR);
   if (ret != OK)
     {
-      ferr("ERROR: CMD17 transfer failed: %d\n", ret);
-      return ret;
+      ferr("ERROR: CMD8 transfer failed: %d\n", ret);
+      goto out;
     }
 
   priv->nblocks = (buffer[215] << 24) | (buffer[214] << 16) |
                   (buffer[213] << 8) | buffer[212];
 
+  /* EXT_CSD[196] DEVICE_TYPE bit 1 indicates High-Speed 52 MHz support */
+
+  if ((buffer[196] & 0x02) == 0)
+    {
+      priv->caps &= ~SDIO_CAPS_MMC_HS_MODE;
+    }
+
   finfo("MMC ext CSD read succsesfully, number of block %" PRId32 "\n",
         priv->nblocks);
 
   SDIO_GOTEXTCSD(priv->dev, buffer);
+  ret = OK;
 
-  /* Return value:  One sector read */
+out:
+  if (alloc_buf != NULL)
+    {
+      kmm_free(alloc_buf);
+    }
 
-  return OK;
+  return ret;
 }
 #endif
 
@@ -3029,6 +3075,13 @@ static int mmcsd_sdinitialize(FAR struct mmcsd_state_s *priv)
   if (ret != OK)
     {
       ferr("ERROR: mmcsd_recv_r1 for CMD7 failed: %d\n", ret);
+      return ret;
+    }
+
+  ret = mmcsd_verifystate(priv, MMCSD_R1_STATE_TRAN);
+  if (ret != OK)
+    {
+      ferr("ERROR: Failed to enter transfer state after CMD7: %d\n", ret);
       return ret;
     }
 

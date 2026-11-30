@@ -203,13 +203,17 @@
 #define STM32_CLCKCR_INIT           (STM32_SDMMC_INIT_CLKDIV      |     \
                                      STM32_SDMMC_CLKCR_EDGE       |     \
                                      STM32_SDMMC_CLKCR_WIDBUS_D1)
+/* Do not enable PWRSAV for MMC transfer modes: STM32H7 SDMMC gates SDMMC_CK
+ * 8 cycles after non-data command responses when PWRSAV is set, which stops
+ * the clock while an eMMC card is still asserting DAT0 busy after R1b
+ * commands (such as CMD6 SWITCH or CMD38 ERASE).
+ */
+
 #define STM32_SDMMC_CLKCR_MMCXFR    (STM32_SDMMC_MMCXFR_CLKDIV    |     \
                                      STM32_SDMMC_CLKCR_EDGE       |     \
-                                     STM32_SDMMC_CLKCR_PWRSAV     |     \
                                      STM32_SDMMC_CLKCR_WIDBUS_D1)
 #define STM32_SDMMC_CLKCR_MMCXFR4   (STM32_SDMMC_MMCXFR_CLKDIV    |     \
                                      STM32_SDMMC_CLKCR_EDGE       |     \
-                                     STM32_SDMMC_CLKCR_PWRSAV     |     \
                                      STM32_SDMMC_CLKCR_WIDBUS_D4)
 #define STM32_SDMMC_CLCKR_SDXFR     (STM32_SDMMC_SDXFR_CLKDIV     |     \
                                      STM32_SDMMC_CLKCR_EDGE       |     \
@@ -2053,6 +2057,10 @@ static sdio_capset_t stm32_capabilities(struct sdio_dev_s *dev)
   if (priv->onebit)
     {
       caps |= SDIO_CAPS_1BIT_ONLY;
+    }
+  else
+    {
+      caps |= SDIO_CAPS_4BIT | SDIO_CAPS_MMC_HS_MODE;
     }
 
   caps |= SDIO_CAPS_DMABEFOREWRITE;
