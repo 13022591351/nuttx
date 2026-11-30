@@ -206,13 +206,17 @@
 #define STM32_CLCKCR_INIT           (STM32_SDMMC_INIT_CLKDIV      |     \
                                      STM32_SDMMC_CLKCR_EDGE       |     \
                                      STM32_SDMMC_CLKCR_WIDBUS_D1)
+/* Do not enable PWRSAV for MMC transfer modes: STM32H7 SDMMC gates SDMMC_CK
+ * 8 cycles after non-data command responses when PWRSAV is set, which stops
+ * the clock while an eMMC card is still asserting DAT0 busy after R1b
+ * commands (such as CMD6 SWITCH or CMD38 ERASE).
+ */
+
 #define STM32_SDMMC_CLKCR_MMCXFR    (STM32_SDMMC_MMCXFR_CLKDIV    |     \
                                      STM32_SDMMC_CLKCR_EDGE       |     \
-                                     STM32_SDMMC_CLKCR_PWRSAV     |     \
                                      STM32_SDMMC_CLKCR_WIDBUS_D1)
 #define STM32_SDMMC_CLKCR_MMCXFR4   (STM32_SDMMC_MMCXFR_CLKDIV    |     \
                                      STM32_SDMMC_CLKCR_EDGE       |     \
-                                     STM32_SDMMC_CLKCR_PWRSAV     |     \
                                      STM32_SDMMC_CLKCR_WIDBUS_D4)
 #define STM32_SDMMC_CLCKR_SDXFR     (STM32_SDMMC_SDXFR_CLKDIV     |     \
                                      STM32_SDMMC_CLKCR_EDGE       |     \
@@ -2016,7 +2020,7 @@ static sdio_capset_t stm32_capabilities(struct sdio_dev_s *dev)
     }
   else
     {
-      caps |= SDIO_CAPS_4BIT;
+      caps |= SDIO_CAPS_4BIT | SDIO_CAPS_MMC_HS_MODE;
     }
 
   caps |= SDIO_CAPS_DMABEFOREWRITE;
@@ -3116,7 +3120,27 @@ static int stm32_dmapreflight(struct sdio_dev_s *dev,
                               const uint8_t *buffer, size_t buflen)
 {
   struct stm32_dev_s *priv = (struct stm32_dev_s *)dev;
+  uintptr_t start;
+  uintptr_t end;
+
   DEBUGASSERT(priv != NULL && buffer != NULL && buflen > 0);
+
+  start = (uintptr_t)buffer;
+  end   = start + buflen;
+  if (end < start)
+    {
+      return -EFAULT;
+    }
+
+  /* Neither SDMMC1 nor SDMMC2 IDMA can access Cortex-M7 ITCM or DTCM. */
+
+  if ((start < 0x00010000u) ||
+      (start < (uintptr_t)DTCM_END && end > (uintptr_t)DTCM_START))
+    {
+      mcerr("invalid TCM IDMA address buffer:0x%08" PRIxPTR
+            " end:0x%08" PRIxPTR "\n", start, end - 1u);
+      return -EFAULT;
+    }
 
   /* IDMA must be possible to the buffer */
 
@@ -3125,14 +3149,14 @@ static int stm32_dmapreflight(struct sdio_dev_s *dev,
     {
       /* For SDMMC1, IDMA cannot access SRAM123 or SRAM4. */
 
-      if (((uintptr_t)buffer >= SRAM123_START &&
-          (uintptr_t)buffer + buflen <= SRAM123_END) ||
-          ((uintptr_t)buffer >= SRAM4_START &&
-          (uintptr_t)buffer + buflen <= SRAM4_END))
+      if ((start < (uintptr_t)SRAM123_END &&
+           end > (uintptr_t)SRAM123_START) ||
+          (start < (uintptr_t)SRAM4_END &&
+           end > (uintptr_t)SRAM4_START))
         {
           mcerr("invalid IDMA address "
                 "buffer:0x%08" PRIxPTR " end:0x%08" PRIxPTR "\n",
-                (uintptr_t)buffer, (uintptr_t)(buffer + buflen - 1));
+                start, end - 1u);
           return -EFAULT;
         }
     }
