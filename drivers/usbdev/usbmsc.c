@@ -1472,6 +1472,10 @@ int usbmsc_bindlun(FAR void *handle, FAR const char *drvrpath,
   FAR struct usbmsc_lun_s *lun;
   FAR struct inode *inode;
   struct geometry geo;
+  size_t iosize;
+#ifdef CONFIG_ARCH_DCACHE
+  size_t allocsize;
+#endif
   int ret;
 
 #ifdef CONFIG_DEBUG_FEATURES
@@ -1547,19 +1551,26 @@ int usbmsc_bindlun(FAR void *handle, FAR const char *drvrpath,
 
   memset(lun, 0, sizeof(struct usbmsc_lun_s));
 
-  /* Allocate an I/O buffer big enough to hold one hardware sector.  SCSI
-   * commands are processed one at a time so all LUNs may share a single I/O
-   * buffer.  The I/O buffer will be allocated so that is it as large as the
-   * largest block device sector size
+  /* Allocate an I/O buffer big enough to hold a full batch of sectors.
+   * Align to cache-line boundaries when D-cache is enabled so block drivers
+   * with DMA preflight checks (e.g. STM32H7 SDMMC1 IDMA) can DMA directly.
    */
+
+#ifdef CONFIG_USBMSC_WRMULTIPLE
+  iosize = geo.geo_sectorsize * CONFIG_USBMSC_NWRREQS;
+#else
+  iosize = geo.geo_sectorsize;
+#endif
+#ifdef CONFIG_ARCH_DCACHE
+  allocsize = (iosize + 63) & ~63;
+#endif
 
   if (!priv->iobuffer)
     {
-#ifdef CONFIG_USBMSC_WRMULTIPLE
-      priv->iobuffer = kmm_malloc(geo.geo_sectorsize *
-                                  CONFIG_USBMSC_NWRREQS);
+#ifdef CONFIG_ARCH_DCACHE
+      priv->iobuffer = kmm_memalign(64, allocsize);
 #else
-      priv->iobuffer = kmm_malloc(geo.geo_sectorsize);
+      priv->iobuffer = kmm_malloc(iosize);
 #endif
       if (!priv->iobuffer)
         {
@@ -1568,17 +1579,17 @@ int usbmsc_bindlun(FAR void *handle, FAR const char *drvrpath,
           return -ENOMEM;
         }
 
-#ifdef CONFIG_USBMSC_WRMULTIPLE
-      priv->iosize = geo.geo_sectorsize * CONFIG_USBMSC_NWRREQS;
-#else
-      priv->iosize = geo.geo_sectorsize;
-#endif
+      priv->iosize = iosize;
     }
-  else if (priv->iosize < geo.geo_sectorsize)
+  else if (priv->iosize < iosize)
     {
-      FAR void *tmp;
+      FAR uint8_t *tmp;
 
-      tmp = kmm_realloc(priv->iobuffer, geo.geo_sectorsize);
+#ifdef CONFIG_ARCH_DCACHE
+      tmp = kmm_memalign(64, allocsize);
+#else
+      tmp = kmm_malloc(iosize);
+#endif
       if (!tmp)
         {
           usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_REALLOCIOBUFFER),
@@ -1586,8 +1597,9 @@ int usbmsc_bindlun(FAR void *handle, FAR const char *drvrpath,
           return -ENOMEM;
         }
 
-      priv->iobuffer = (FAR uint8_t *)tmp;
-      priv->iosize   = geo.geo_sectorsize;
+      kmm_free(priv->iobuffer);
+      priv->iobuffer = tmp;
+      priv->iosize   = iosize;
     }
 
   lun->inode       = inode;
