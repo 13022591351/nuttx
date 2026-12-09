@@ -77,7 +77,7 @@ static uint32_t tcp_poll_eventhandler(FAR struct net_driver_s *dev,
 
   /* 'priv' might be null in some race conditions (?) */
 
-  if (info != NULL)
+  if (info != NULL && info->conn != NULL && info->fds != NULL)
     {
       pollevent_t eventset = 0;
 
@@ -436,9 +436,10 @@ int tcp_pollteardown(FAR struct socket *psock, FAR struct pollfd *fds)
   /* Recover the socket descriptor poll state info from the poll structure */
 
   info = (FAR struct tcp_poll_s *)fds->priv;
-  DEBUGASSERT(info->fds != NULL && info->cb != NULL);
-  if (info != NULL)
+  if (info != NULL && info->conn != NULL && info->fds != NULL)
     {
+      DEBUGASSERT(info->cb != NULL);
+
       /* Release the callback */
 
       tcp_callback_free(conn, info->cb);
@@ -449,6 +450,8 @@ int tcp_pollteardown(FAR struct socket *psock, FAR struct pollfd *fds)
 
       /* Then free the poll info container */
 
+      info->cb   = NULL;
+      info->fds  = NULL;
       info->conn = NULL;
     }
 
