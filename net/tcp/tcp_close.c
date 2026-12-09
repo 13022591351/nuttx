@@ -177,11 +177,21 @@ static uint16_t tcp_close_eventhandler(FAR struct net_driver_s *dev,
   return flags;
 
 end_wait:
-  tcp_callback_free(conn, cb);
+  /* Disarm callback in-place instead of freeing inside devif_conn_event(),
+   * because an outer re-entrant devif_conn_event() frame (via
+   * tcp_lost_connection -> tcp_shutdown_monitor -> tcp_callback) may hold
+   * 'next = cb'.  tcp_free() in tcp_close_work will safely free cb.
+   */
 
-  /* Free network resources */
+  cb->flags = 0;
+  cb->priv  = NULL;
+  cb->event = NULL;
 
-  work_queue(LPWORK, &conn->work, tcp_close_work, conn, 0);
+  /* Free network resources using dedicated clswork so tcp_update_timer()
+   * in TCP_LAST_ACK / TCP_FIN_WAIT_1 cannot overwrite tcp_close_work.
+   */
+
+  work_queue(LPWORK, &conn->clswork, tcp_close_work, conn, 0);
 
   return flags;
 }

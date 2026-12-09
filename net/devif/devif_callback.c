@@ -164,8 +164,14 @@ static void devif_callback_free(FAR struct net_driver_s *dev,
             }
         }
 
-      /* Put the structure into the free list */
+      /* Scrub callback fields before returning to the free list so stale
+       * handlers or list links can never be re-invoked.
+       */
 
+      cb->prevconn = NULL;
+      cb->event    = NULL;
+      cb->priv     = NULL;
+      cb->flags    = 0;
       cb->nxtconn  = g_cbfreelist;
       cb->nxtdev   = NULL;
       g_cbfreelist = cb;
