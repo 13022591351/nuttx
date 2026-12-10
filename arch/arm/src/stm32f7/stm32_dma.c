@@ -728,7 +728,8 @@ void stm32_dmasetup(DMA_HANDLE handle, uint32_t paddr, uint32_t maddr,
    */
 
   regval  = dmast_getreg(dmast, STM32_DMA_SFCR_OFFSET);
-  regval &= ~(DMA_SFCR_FTH_MASK | DMA_SFCR_FS_MASK | DMA_SFCR_FEIE);
+  regval &= ~(DMA_SFCR_FTH_MASK | DMA_SFCR_DMDIS | DMA_SFCR_FS_MASK |
+              DMA_SFCR_FEIE);
   if (!((scr & (DMA_SCR_CIRC | DMA_SCR_DIR_MASK)) ==
         (DMA_SCR_CIRC | DMA_SCR_DIR_P2M)))
     {
