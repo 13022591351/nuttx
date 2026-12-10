@@ -1390,7 +1390,8 @@ static void stm32_sdma_setup(DMA_HANDLE handle, stm32_dmacfg_t *cfg)
    */
 
   regval  = dmachan_getreg(dmachan, STM32_DMA_SFCR_OFFSET);
-  regval &= ~(DMA_SFCR_FTH_MASK | DMA_SFCR_FS_MASK | DMA_SFCR_FEIE);
+  regval &= ~(DMA_SFCR_FTH_MASK | DMA_SFCR_DMDIS | DMA_SFCR_FS_MASK |
+              DMA_SFCR_FEIE);
   if (!((scr & (DMA_SCR_CIRC | DMA_SCR_DIR_MASK)) ==
       (DMA_SCR_CIRC | DMA_SCR_DIR_P2M)))
     {
