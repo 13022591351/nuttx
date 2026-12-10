@@ -811,10 +811,14 @@ int stm32_bbsraminitialize(char *devpath, int *sizes)
    */
 
 #  if defined(CONFIG_BUILD_PROTECTED)
-  mpu_peripheral(STM32_BBSRAM_BASE, STM32_BBSRAM_SIZE);
+  mpu_configure_region(STM32_BBSRAM_BASE, STM32_BBSRAM_SIZE,
+                       MPU_RASR_TEX_NOR | MPU_RASR_S |
+                       MPU_RASR_AP_RWNO | MPU_RASR_XN);
 #  else
-  mpu_user_peripheral(STM32_BBSRAM_BASE, STM32_BBSRAM_SIZE);
-  mpu_control(true, true, true);
+  mpu_configure_region(STM32_BBSRAM_BASE, STM32_BBSRAM_SIZE,
+                       MPU_RASR_TEX_NOR | MPU_RASR_S |
+                       MPU_RASR_AP_RWRW | MPU_RASR_XN);
+  mpu_control(true, false, true);
 #  endif
 #endif
 

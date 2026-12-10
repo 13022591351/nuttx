@@ -578,10 +578,9 @@ void mpu_initialize(const struct mpu_region_s *table, size_t count,
 #define mpu_peripheral(base, size) \
   /* Then configure the region */ \
   mpu_configure_region(base, size, \
-                       MPU_RASR_TEX_DEV  | /* Device                */ \
+                       MPU_RASR_TEX_SO   | /* Shareable Device      */ \
                                            /* Not Cacheable         */ \
                        MPU_RASR_B        | /* Bufferable            */ \
-                       MPU_RASR_S        | /* Shareable             */ \
                        MPU_RASR_AP_RWNO  | /* P:RW   U:None         */ \
                        MPU_RASR_XN         /* No Instruction access */)
 
@@ -596,10 +595,9 @@ void mpu_initialize(const struct mpu_region_s *table, size_t count,
 #define mpu_user_peripheral(base, size) \
   /* Then configure the region */ \
   mpu_configure_region(base, size, \
-                       MPU_RASR_TEX_DEV  | /* Device                */ \
+                       MPU_RASR_TEX_SO   | /* Shareable Device      */ \
                                            /* Not Cacheable         */ \
                        MPU_RASR_B        | /* Bufferable            */ \
-                       MPU_RASR_S        | /* Shareable             */ \
                        MPU_RASR_AP_RWRW  | /* P:RW     U:RW         */ \
                        MPU_RASR_XN         /* No Instruction access */)
 
