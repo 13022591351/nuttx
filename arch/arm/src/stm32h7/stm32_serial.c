@@ -29,6 +29,7 @@
 #include <sys/types.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <unistd.h>
 #include <string.h>
 #include <assert.h>
@@ -3889,7 +3890,9 @@ void arm_serialinit(void)
 #ifdef HAVE_UART
   char devname[16];
   unsigned i;
+#ifndef CONFIG_STM32_SERIAL_DISABLE_REORDERING
   unsigned minor = 0;
+#endif
 #ifdef CONFIG_PM
   int ret;
 #endif
@@ -3947,7 +3950,11 @@ void arm_serialinit(void)
 
       /* Register USARTs as devices in increasing order */
 
+#ifdef CONFIG_STM32_SERIAL_DISABLE_REORDERING
+      snprintf(devname, sizeof(devname), "/dev/ttyS%u", i);
+#else
       devname[9] = '0' + minor++;
+#endif
       uart_register(devname, &g_uart_devs[i]->dev);
     }
 #endif /* HAVE UART */
