@@ -40,6 +40,7 @@
 #include <nuttx/spinlock.h>
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
+#include <nuttx/clock.h>
 #include <nuttx/clk/clk.h>
 #include <nuttx/dma/dma.h>
 #include <nuttx/fs/ioctl.h>
@@ -61,13 +62,18 @@
 #  define HAVE_16550_UART 1
 #endif
 
-/* Timeout for UART Busy Wait, in milliseconds */
+/* Bounded microsecond poll for DW-APB UART USR_BUSY (<= 2 ms total) */
 
-#define UART_TIMEOUT_MS 100
+#define UART_WAIT_LOOPS          1000
+#define UART_WAIT_STEP_US        2
+#ifdef CONFIG_16550_RXERR_SQUELCH
+#  define UART_LSR_ERR_MASK        (UART_LSR_PE | UART_LSR_FE | UART_LSR_BI)
+#  define UART_RX_ERR_STREAK_LIMIT 64u
+#endif
 
 /* Default getreg/putreg operations */
 
-#ifdef CONFIG_SERIAL_UART_ARCH_MMIO
+#if defined(HAVE_16550_UART) && defined(CONFIG_SERIAL_UART_ARCH_MMIO)
 #  define u16550_getreg u16550_mmio_getreg
 #  define u16550_putreg u16550_mmio_putreg
 #else
@@ -79,7 +85,7 @@
  * Private Function Prototypes
  ****************************************************************************/
 
-#ifdef CONFIG_SERIAL_UART_ARCH_MMIO
+#if defined(HAVE_16550_UART) && defined(CONFIG_SERIAL_UART_ARCH_MMIO)
 static uart_datawidth_t u16550_mmio_getreg(FAR struct u16550_s *priv,
                                            unsigned int offset);
 static void u16550_mmio_putreg(FAR struct u16550_s *priv,
@@ -616,7 +622,7 @@ static uart_dev_t g_uart3port =
  * Private Functions
  ****************************************************************************/
 
-#ifdef CONFIG_SERIAL_UART_ARCH_MMIO
+#if defined(HAVE_16550_UART) && defined(CONFIG_SERIAL_UART_ARCH_MMIO)
 /****************************************************************************
  * Name: u16550_mmio_getreg
  ****************************************************************************/
@@ -625,6 +631,7 @@ static uart_datawidth_t u16550_mmio_getreg(FAR struct u16550_s *priv,
                                            unsigned int offset)
 {
   uintptr_t addr = priv->uartbase + offset;
+
   return *((FAR volatile uart_datawidth_t *)addr);
 }
 
@@ -637,6 +644,7 @@ static void u16550_mmio_putreg(FAR struct u16550_s *priv,
                                uart_datawidth_t value)
 {
   uintptr_t addr = priv->uartbase + offset;
+
   *((FAR volatile uart_datawidth_t *)addr) = value;
 }
 #endif
@@ -687,7 +695,7 @@ static int u16550_wait(FAR struct u16550_s *priv)
 {
   int i;
 
-  for (i = 0; i < UART_TIMEOUT_MS; i++)
+  for (i = 0; i < UART_WAIT_LOOPS; i++)
     {
       uint32_t status = u16550_serialin(priv, UART_USR_OFFSET);
 
@@ -696,13 +704,37 @@ static int u16550_wait(FAR struct u16550_s *priv)
           return OK;
         }
 
-      up_mdelay(1);
+      up_udelay(UART_WAIT_STEP_US);
     }
 
   _err("UART timeout\n");
   return ERROR;
 }
 #endif /* CONFIG_16550_WAIT_LCR */
+
+/****************************************************************************
+ * Name: u16550_write_ier
+ *
+ * Description:
+ *   Write software shadow IER to hardware while preserving RX squelch mask
+ *   whenever floating-RX squelch is active, so TX interrupt toggles never
+ *   unmask squelched RX/RLS interrupts.
+ *
+ ****************************************************************************/
+
+static inline void u16550_write_ier(FAR struct u16550_s *priv)
+{
+  uart_datawidth_t hw_ier = priv->ier;
+
+#ifdef CONFIG_16550_RXERR_SQUELCH
+  if (priv->rxsquelched)
+    {
+      hw_ier &= ~(UART_IER_ERBFI | UART_IER_ELSI);
+    }
+#endif
+
+  u16550_serialout(priv, UART_IER_OFFSET, hw_ier);
+}
 
 /****************************************************************************
  * Name: u16550_disableuartint
@@ -717,7 +749,7 @@ static inline void u16550_disableuartint(FAR struct u16550_s *priv,
     }
 
   priv->ier &= ~UART_IER_ALLIE;
-  u16550_serialout(priv, UART_IER_OFFSET, priv->ier);
+  u16550_write_ier(priv);
 }
 
 /****************************************************************************
@@ -795,9 +827,11 @@ static int u16550_setup(FAR struct uart_dev_s *dev)
   FAR struct u16550_s *priv = (FAR struct u16550_s *)dev->priv;
   uint32_t div;
   uint32_t lcr;
-#if defined(CONFIG_SERIAL_IFLOWCONTROL) || defined(CONFIG_SERIAL_OFLOWCONTROL) || \
-    defined(CONFIG_16550_SET_MCR_OUT2)
   uint32_t mcr;
+#ifdef CONFIG_16550_RXERR_SQUELCH
+  bool was_squelched;
+  uart_datawidth_t saved_ier;
+  irqstate_t flags;
 #endif
 
   if (priv->uartbase == 0)
@@ -807,9 +841,33 @@ static int u16550_setup(FAR struct uart_dev_s *dev)
       return -EPERM;
     }
 
+#ifdef CONFIG_16550_RXERR_SQUELCH
+  flags = spin_lock_irqsave(&priv->lock);
+  was_squelched      = priv->rxsquelched;
+  saved_ier          = priv->ier;
+  priv->rxerr_streak = 0u;
+  priv->rxsquelched  = false;
+
+  /* Set up the IER: preserve pre-squelch shadow IER if previously squelched
+   * so reconfiguring the UART never latches the masked hardware IER=0.
+   */
+
+  if (was_squelched)
+    {
+      priv->ier = saved_ier;
+    }
+  else
+    {
+      priv->ier = u16550_serialin(priv, UART_IER_OFFSET);
+    }
+
+  spin_unlock_irqrestore(&priv->lock, flags);
+  work_cancel(LPWORK, &priv->rxrecover_work);
+#else
   /* Set up the IER */
 
   priv->ier = u16550_serialin(priv, UART_IER_OFFSET);
+#endif
 
   /* Set up the LCR */
 
@@ -854,6 +912,14 @@ static int u16550_setup(FAR struct uart_dev_s *dev)
   if (u16550_wait(priv) < 0)
     {
       _err("UART wait failed\n");
+
+      /* Only restore IER if DLAB is clear so DLM is never overwritten */
+
+      if ((u16550_serialin(priv, UART_LCR_OFFSET) & UART_LCR_DLAB) == 0)
+        {
+          u16550_write_ier(priv);
+        }
+
       return ERROR;
     }
 #endif /* CONFIG_16550_WAIT_LCR */
@@ -877,6 +943,15 @@ static int u16550_setup(FAR struct uart_dev_s *dev)
   if (u16550_wait(priv) < 0)
     {
       _err("UART wait failed\n");
+
+      /* Attempt to clear DLAB; only write IER if DLAB actually cleared */
+
+      u16550_serialout(priv, UART_LCR_OFFSET, lcr);
+      if ((u16550_serialin(priv, UART_LCR_OFFSET) & UART_LCR_DLAB) == 0)
+        {
+          u16550_write_ier(priv);
+        }
+
       return ERROR;
     }
 #endif /* CONFIG_16550_WAIT_LCR */
@@ -905,10 +980,12 @@ static int u16550_setup(FAR struct uart_dev_s *dev)
   u16550_serialout(priv, UART_MCR_OFFSET, mcr | UART_MCR_OUT2);
 #endif
 
-  /* Set up the auto flow control */
+  /* Set up auto flow control; explicitly clear AFCE when disabled so a
+   * floating CTS pin can never stall TX.
+   */
 
-#if defined(CONFIG_SERIAL_IFLOWCONTROL) || defined(CONFIG_SERIAL_OFLOWCONTROL)
   mcr = u16550_serialin(priv, UART_MCR_OFFSET);
+#if defined(CONFIG_SERIAL_IFLOWCONTROL) || defined(CONFIG_SERIAL_OFLOWCONTROL)
   if (priv->flow)
     {
       mcr |= UART_MCR_AFCE;
@@ -919,9 +996,28 @@ static int u16550_setup(FAR struct uart_dev_s *dev)
     }
 
   mcr |= UART_MCR_RTS;
-
-  u16550_serialout(priv, UART_MCR_OFFSET, mcr);
+#else
+  mcr &= ~UART_MCR_AFCE;
 #endif /* defined(CONFIG_SERIAL_IFLOWCONTROL) || defined(CONFIG_SERIAL_OFLOWCONTROL) */
+  u16550_serialout(priv, UART_MCR_OFFSET, mcr);
+
+  /* Clear any latched line/modem error status from a floating RX pin */
+
+  (void)u16550_serialin(priv, UART_LSR_OFFSET);
+  (void)u16550_serialin(priv, UART_MSR_OFFSET);
+
+  /* Restore hardware IER (re-enabling RX if we exited squelch above) */
+
+#ifdef CONFIG_16550_RXERR_SQUELCH
+  flags = spin_lock_irqsave(&priv->lock);
+  priv->rxshutdown   = false;
+  priv->rxerr_streak = 0u;
+  priv->rxsquelched  = false;
+  u16550_write_ier(priv);
+  spin_unlock_irqrestore(&priv->lock, flags);
+#else
+  u16550_write_ier(priv);
+#endif
 
   /* Reconfigure DMA Rx timeout value */
 
@@ -945,6 +1041,16 @@ static int u16550_setup(FAR struct uart_dev_s *dev)
 static void u16550_shutdown(struct uart_dev_s *dev)
 {
   FAR struct u16550_s *priv = (FAR struct u16550_s *)dev->priv;
+#ifdef CONFIG_16550_RXERR_SQUELCH
+  irqstate_t flags;
+
+  flags = spin_lock_irqsave(&priv->lock);
+  priv->rxshutdown   = true;
+  priv->rxerr_streak = 0u;
+  priv->rxsquelched  = false;
+  spin_unlock_irqrestore(&priv->lock, flags);
+  work_cancel(LPWORK, &priv->rxrecover_work);
+#endif
   u16550_disableuartint(priv, NULL);
 }
 
@@ -1068,151 +1174,154 @@ static int u16550_ioctl(struct file *filep, int cmd, unsigned long arg)
   switch (cmd)
     {
 #ifdef CONFIG_SERIAL_TIOCSERGSTRUCT
-    case TIOCSERGSTRUCT:
-      {
-        FAR struct u16550_s *user = (FAR struct u16550_s *)arg;
-        if (!user)
-          {
-            ret = -EINVAL;
-          }
-        else
-          {
-            memcpy(user, dev, sizeof(struct u16550_s));
-          }
-      }
-      break;
+      case TIOCSERGSTRUCT:
+        {
+          FAR struct u16550_s *user = (FAR struct u16550_s *)arg;
+
+          if (!user)
+            {
+              ret = -EINVAL;
+            }
+          else
+            {
+              memcpy(user, dev, sizeof(struct u16550_s));
+            }
+        }
+        break;
 #endif
 
-    case TIOCSBRK:  /* BSD compatibility: Turn break on, unconditionally */
-      {
-        irqstate_t flags = enter_critical_section();
-        u16550_enablebreaks(priv, true);
-        leave_critical_section(flags);
-      }
-      break;
+      case TIOCSBRK:  /* BSD compatibility: Turn break on, unconditionally */
+        {
+          irqstate_t flags = enter_critical_section();
 
-    case TIOCCBRK:  /* BSD compatibility: Turn break off, unconditionally */
-      {
-        irqstate_t flags;
-        flags = enter_critical_section();
-        u16550_enablebreaks(priv, false);
-        leave_critical_section(flags);
-      }
-      break;
+          u16550_enablebreaks(priv, true);
+          leave_critical_section(flags);
+        }
+        break;
+
+      case TIOCCBRK:  /* BSD compatibility: Turn break off, unconditionally */
+        {
+          irqstate_t flags;
+
+          flags = enter_critical_section();
+          u16550_enablebreaks(priv, false);
+          leave_critical_section(flags);
+        }
+        break;
 
 #if defined(CONFIG_SERIAL_TERMIOS) && !defined(CONFIG_16550_SUPRESS_CONFIG)
-    case TCGETS:
-      {
-        FAR struct termios *termiosp = (FAR struct termios *)arg;
-        irqstate_t flags;
+      case TCGETS:
+        {
+          FAR struct termios *termiosp = (FAR struct termios *)arg;
+          irqstate_t flags;
 
-        if (!termiosp)
-          {
-            ret = -EINVAL;
-            break;
-          }
+          if (!termiosp)
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        flags = enter_critical_section();
+          flags = enter_critical_section();
 
-        cfsetispeed(termiosp, priv->baud);
-        termiosp->c_cflag = ((priv->parity != 0) ? PARENB : 0) |
-                            ((priv->parity == 1) ? PARODD : 0);
-        termiosp->c_cflag |= (priv->stopbits2) ? CSTOPB : 0;
+          cfsetispeed(termiosp, priv->baud);
+          termiosp->c_cflag = ((priv->parity != 0) ? PARENB : 0) |
+                              ((priv->parity == 1) ? PARODD : 0);
+          termiosp->c_cflag |= (priv->stopbits2) ? CSTOPB : 0;
 #if defined(CONFIG_SERIAL_IFLOWCONTROL) || defined(CONFIG_SERIAL_OFLOWCONTROL)
-        termiosp->c_cflag |= priv->flow ? CRTSCTS : 0;
+          termiosp->c_cflag |= priv->flow ? CRTSCTS : 0;
 #endif
 
-        switch (priv->bits)
-          {
-          case 5:
-            termiosp->c_cflag |= CS5;
-            break;
+          switch (priv->bits)
+            {
+              case 5:
+                termiosp->c_cflag |= CS5;
+                break;
 
-          case 6:
-            termiosp->c_cflag |= CS6;
-            break;
+              case 6:
+                termiosp->c_cflag |= CS6;
+                break;
 
-          case 7:
-            termiosp->c_cflag |= CS7;
-            break;
+              case 7:
+                termiosp->c_cflag |= CS7;
+                break;
 
-          case 8:
-          default:
-            termiosp->c_cflag |= CS8;
-            break;
-          }
+              case 8:
+              default:
+                termiosp->c_cflag |= CS8;
+                break;
+            }
 
-        leave_critical_section(flags);
-      }
-      break;
+          leave_critical_section(flags);
+        }
+        break;
 
-    case TCSETS:
-      {
-        FAR struct termios *termiosp = (FAR struct termios *)arg;
-        irqstate_t flags;
+      case TCSETS:
+        {
+          FAR struct termios *termiosp = (FAR struct termios *)arg;
+          irqstate_t flags;
 
-        if (!termiosp)
-          {
-            ret = -EINVAL;
-            break;
-          }
+          if (!termiosp)
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        flags = enter_critical_section();
+          flags = enter_critical_section();
 
-        switch (termiosp->c_cflag & CSIZE)
-          {
-          case CS5:
-            priv->bits = 5;
-            break;
+          switch (termiosp->c_cflag & CSIZE)
+            {
+              case CS5:
+                priv->bits = 5;
+                break;
 
-          case CS6:
-            priv->bits = 6;
-            break;
+              case CS6:
+                priv->bits = 6;
+                break;
 
-          case CS7:
-            priv->bits = 7;
-            break;
+              case CS7:
+                priv->bits = 7;
+                break;
 
-          case CS8:
-          default:
-            priv->bits = 8;
-            break;
-          }
+              case CS8:
+              default:
+                priv->bits = 8;
+                break;
+            }
 
-        if ((termiosp->c_cflag & PARENB) != 0)
-          {
-            priv->parity = (termiosp->c_cflag & PARODD) ? 1 : 2;
-          }
-        else
-          {
-            priv->parity = 0;
-          }
+          if ((termiosp->c_cflag & PARENB) != 0)
+            {
+              priv->parity = (termiosp->c_cflag & PARODD) ? 1 : 2;
+            }
+          else
+            {
+              priv->parity = 0;
+            }
 
-        priv->baud      = cfgetispeed(termiosp);
-        priv->stopbits2 = (termiosp->c_cflag & CSTOPB) != 0;
+          priv->baud      = cfgetispeed(termiosp);
+          priv->stopbits2 = (termiosp->c_cflag & CSTOPB) != 0;
 #if defined(CONFIG_SERIAL_IFLOWCONTROL) || defined(CONFIG_SERIAL_OFLOWCONTROL)
-        priv->flow      = (termiosp->c_cflag & CRTSCTS) != 0;
+          priv->flow      = (termiosp->c_cflag & CRTSCTS) != 0;
 #endif
 
-        u16550_setup(dev);
-        leave_critical_section(flags);
+          u16550_setup(dev);
+          leave_critical_section(flags);
 
 #ifdef CONFIG_CLK
-        /* Clk enable */
+          /* Clk enable */
 
-        priv->mclk = clk_get(priv->clk_name);
-        if (priv->mclk)
-          {
-            clk_set_rate(priv->mclk, priv->uartclk);
-          }
+          priv->mclk = clk_get(priv->clk_name);
+          if (priv->mclk)
+            {
+              clk_set_rate(priv->mclk, priv->uartclk);
+            }
 #endif
-      }
-      break;
+        }
+        break;
 #endif
 
-    default:
-      ret = -ENOTTY;
-      break;
+      default:
+        ret = -ENOTTY;
+        break;
     }
 
   return ret;
@@ -1266,7 +1375,7 @@ static void u16550_rxint(struct uart_dev_s *dev, bool enable)
       priv->ier &= ~UART_IER_ERBFI;
     }
 
-  u16550_serialout(priv, UART_IER_OFFSET, priv->ier);
+  u16550_write_ier(priv);
 }
 
 /****************************************************************************
@@ -1280,6 +1389,7 @@ static void u16550_rxint(struct uart_dev_s *dev, bool enable)
 static bool u16550_rxavailable(struct uart_dev_s *dev)
 {
   FAR struct u16550_s *priv = (FAR struct u16550_s *)dev->priv;
+
   return ((u16550_serialin(priv, UART_LSR_OFFSET) & UART_LSR_DR) != 0);
 }
 
@@ -1569,6 +1679,7 @@ static void u16550_dmatxavail(FAR struct uart_dev_s *dev)
 static void u16550_send(struct uart_dev_s *dev, int ch)
 {
   FAR struct u16550_s *priv = (FAR struct u16550_s *)dev->priv;
+
   u16550_serialout(priv, UART_THR_OFFSET, (uart_datawidth_t)ch);
 }
 
@@ -1584,6 +1695,7 @@ static ssize_t u16550_sendbuf(struct uart_dev_s *dev,
                               const void *buffer, size_t size)
 {
   size_t i;
+
   for (i = 0; i < size; i++)
     {
       while (!u16550_txready(dev));
@@ -1629,7 +1741,7 @@ static void u16550_txint(struct uart_dev_s *dev, bool enable)
 #else
       flags = enter_critical_section();
       priv->ier |= UART_IER_ETBEI;
-      u16550_serialout(priv, UART_IER_OFFSET, priv->ier);
+      u16550_write_ier(priv);
 
       /* Fake a TX interrupt here by just calling uart_xmitchars() with
        * interrupts disabled (note this may recurse).
@@ -1643,7 +1755,7 @@ static void u16550_txint(struct uart_dev_s *dev, bool enable)
     {
       flags = enter_critical_section();
       priv->ier &= ~UART_IER_ETBEI;
-      u16550_serialout(priv, UART_IER_OFFSET, priv->ier);
+      u16550_write_ier(priv);
       leave_critical_section(flags);
     }
 }
@@ -1659,6 +1771,7 @@ static void u16550_txint(struct uart_dev_s *dev, bool enable)
 static bool u16550_txready(struct uart_dev_s *dev)
 {
   FAR struct u16550_s *priv = (FAR struct u16550_s *)dev->priv;
+
   return ((u16550_serialin(priv, UART_LSR_OFFSET) & UART_LSR_THRE) != 0);
 }
 
@@ -1673,6 +1786,7 @@ static bool u16550_txready(struct uart_dev_s *dev)
 static bool u16550_txempty(struct uart_dev_s *dev)
 {
   FAR struct u16550_s *priv = (FAR struct u16550_s *)dev->priv;
+
   return ((u16550_serialin(priv, UART_LSR_OFFSET) & UART_LSR_TEMT) != 0);
 }
 
@@ -1787,6 +1901,121 @@ int u16550_bind(FAR uart_dev_t *dev)
  *
  ****************************************************************************/
 
+#ifdef CONFIG_16550_RXERR_SQUELCH
+static void u16550_rxrecover_worker(FAR void *arg)
+{
+  FAR struct uart_dev_s *dev = (FAR struct uart_dev_s *)arg;
+  FAR struct u16550_s *priv  = (FAR struct u16550_s *)dev->priv;
+  irqstate_t flags;
+  uint32_t lsr;
+
+  flags = spin_lock_irqsave(&priv->lock);
+
+  if (priv->rxshutdown || !priv->rxsquelched)
+    {
+      spin_unlock_irqrestore(&priv->lock, flags);
+      return;
+    }
+
+  lsr = u16550_serialin(priv, UART_LSR_OFFSET);
+
+  if ((lsr & UART_LSR_ERR_MASK) != 0u)
+    {
+      if ((lsr & UART_LSR_DR) != 0u)
+        {
+          (void)u16550_serialin(priv, UART_RBR_OFFSET);
+        }
+
+      u16550_serialout(priv, UART_FCR_OFFSET,
+                       UART_FCR_FIFOEN | UART_FCR_RXRST |
+                       (priv->rxtrigger << UART_FCR_RXTRIGGER_SHIFT));
+      spin_unlock_irqrestore(&priv->lock, flags);
+      work_queue(LPWORK, &priv->rxrecover_work, u16550_rxrecover_worker,
+                 dev, MSEC2TICK(500));
+      return;
+    }
+
+  priv->rxerr_streak = 0u;
+  priv->rxsquelched  = false;
+  u16550_write_ier(priv);
+  spin_unlock_irqrestore(&priv->lock, flags);
+}
+
+static bool u16550_squelch_rx_errors(FAR struct uart_dev_s *dev,
+                                     FAR struct u16550_s *priv)
+{
+  irqstate_t flags;
+  uint32_t lsr;
+  int limit;
+  bool schedule_recover = false;
+  bool squelched = true;
+
+  flags = spin_lock_irqsave(&priv->lock);
+
+  if (priv->rxshutdown)
+    {
+      (void)u16550_serialin(priv, UART_LSR_OFFSET);
+      spin_unlock_irqrestore(&priv->lock, flags);
+      return true;
+    }
+
+  for (limit = 0; limit < 64; limit++)
+    {
+      lsr = u16550_serialin(priv, UART_LSR_OFFSET);
+
+      if ((lsr & UART_LSR_ERR_MASK) != 0u)
+        {
+          if ((lsr & (UART_LSR_DR | UART_LSR_BI |
+                      UART_LSR_FE | UART_LSR_PE)) != 0u)
+            {
+              (void)u16550_serialin(priv, UART_RBR_OFFSET);
+            }
+
+          if (priv->rxerr_streak < 0xffffu)
+            {
+              priv->rxerr_streak++;
+            }
+
+          if (priv->rxerr_streak >= UART_RX_ERR_STREAK_LIMIT)
+            {
+              /* Floating or stuck-low RX pin: squelch RX/RLS interrupts to
+               * prevent an IRQ storm; LPWORK probes at 2 Hz for recovery.
+               */
+
+              u16550_serialout(priv, UART_FCR_OFFSET,
+                               UART_FCR_FIFOEN | UART_FCR_RXRST |
+                               (priv->rxtrigger <<
+                                UART_FCR_RXTRIGGER_SHIFT));
+              priv->rxsquelched = true;
+              u16550_write_ier(priv);
+              schedule_recover = true;
+              break;
+            }
+        }
+      else
+        {
+          if ((lsr & UART_LSR_DR) != 0u)
+            {
+              priv->rxerr_streak = 0u;
+            }
+
+          squelched = false;
+          break;
+        }
+    }
+
+  spin_unlock_irqrestore(&priv->lock, flags);
+
+  if (schedule_recover)
+    {
+      work_queue(LPWORK, &priv->rxrecover_work,
+                 u16550_rxrecover_worker, dev, MSEC2TICK(500));
+    }
+
+  return squelched;
+}
+#endif /* CONFIG_16550_RXERR_SQUELCH */
+
 int u16550_interrupt(int irq, FAR void *context, FAR void *arg)
 {
   FAR struct uart_dev_s *dev = (struct uart_dev_s *)arg;
@@ -1808,6 +2037,21 @@ int u16550_interrupt(int irq, FAR void *context, FAR void *arg)
        */
 
       status = u16550_serialin(priv, UART_IIR_OFFSET);
+
+#ifdef CONFIG_16550_WAIT_LCR
+      /* Synopsys DesignWare APB UART Busy Detect: (IIR & 0x0f) == 0x07.
+       * Bit 0 (UART_IIR_INTSTATUS) is 1 for 0x07, so this check MUST precede
+       * the UART_IIR_INTSTATUS exit check below. Reading USR (offset 31 << 2
+       * = 0x7c on 32-bit DW-UART) clears the busy condition and prevents an
+       * infinite level-triggered interrupt storm on LCR writes.
+       */
+
+      if ((status & 0x0f) == UART_IIR_INTID_BUSY)
+        {
+          (void)u16550_serialin(priv, UART_USR_OFFSET);
+          continue;
+        }
+#endif
 
       /* The UART_IIR_INTSTATUS bit should be zero if there are pending
        * interrupts
@@ -1831,7 +2075,25 @@ int u16550_interrupt(int irq, FAR void *context, FAR void *arg)
           case UART_IIR_INTID_RDA:
           case UART_IIR_INTID_CTI:
             {
-              uart_recvchars(dev);
+#ifdef CONFIG_16550_RXERR_SQUELCH
+              if (u16550_squelch_rx_errors(dev, priv))
+                {
+                  break;
+                }
+#endif
+
+              if ((status & UART_IIR_INTID_MASK) == UART_IIR_INTID_CTI &&
+                  !u16550_rxavailable(dev))
+                {
+                  /* Clear stale DW-UART character timeout on empty FIFO */
+
+                  (void)u16550_serialin(priv, UART_RBR_OFFSET);
+                }
+              else if (u16550_rxavailable(dev))
+                {
+                  uart_recvchars(dev);
+                }
+
               break;
             }
 
@@ -1854,14 +2116,18 @@ int u16550_interrupt(int irq, FAR void *context, FAR void *arg)
               break;
             }
 
-          /* Just clear any line status interrupts */
+          /* Clear line status interrupts and squelch floating RX noise */
 
           case UART_IIR_INTID_RLS:
             {
+#ifdef CONFIG_16550_RXERR_SQUELCH
+              (void)u16550_squelch_rx_errors(dev, priv);
+#else
               /* Read the line status register (LSR) to clear */
 
               status = u16550_serialin(priv, UART_LSR_OFFSET);
               sinfo("LSR: %02"PRIx32"\n", status);
+#endif
               break;
             }
 

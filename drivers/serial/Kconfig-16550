@@ -537,19 +537,34 @@ config 16550_REGINCR
 		The address increment between 16550 registers.  Options are 1, 2, or 4.
 		Default: 1
 
+config ARCH_HAVE_16550_REG32_MMIO
+	bool
+	default n
+
 config 16550_REGWIDTH
 	int "Bit width of 16550 registers"
+	default 32 if ARCH_HAVE_16550_REG32_MMIO
 	default 8
 	---help---
 		The bit width of registers.  Options are 8, 16, or 32. Default: 8
 
 config 16550_ADDRWIDTH
 	int "Address width of 16550 registers"
+	default 0 if SERIAL_UART_ARCH_MMIO
 	default 8
 	---help---
 		The bit width of registers.  Options are 0, 8, 16, or 32.
 		Default: 8
 		Note: 0 means auto detect address size (uintptr_t)
+
+config 16550_RXERR_SQUELCH
+	bool "Squelch RX interrupts on sustained floating-RX line errors"
+	default n
+	depends on SCHED_LPWORK
+	---help---
+		Automatically mask RX/RLS interrupts after 64 consecutive framing,
+		parity, or break errors (e.g. an unpopulated/floating RX pin) and
+		probe periodically on LPWORK at 2 Hz for clean line recovery.
 
 config 16550_WAIT_LCR
 	bool "Wait for UART before setting LCR"

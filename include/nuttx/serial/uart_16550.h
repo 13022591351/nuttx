@@ -31,6 +31,9 @@
 
 #include <nuttx/serial/serial.h>
 #include <nuttx/spinlock.h>
+#ifdef CONFIG_SCHED_LPWORK
+#  include <nuttx/wqueue.h>
+#endif
 
 #ifdef CONFIG_16550_UART
 
@@ -230,6 +233,7 @@
 #  define UART_IIR_INTID_RDA         (2 << UART_IIR_INTID_SHIFT) /* Receive Data Available (RDA) */
 #  define UART_IIR_INTID_RLS         (3 << UART_IIR_INTID_SHIFT) /* Receiver Line Status (RLS) */
 #  define UART_IIR_INTID_CTI         (6 << UART_IIR_INTID_SHIFT) /* Character Time-out Indicator (CTI) */
+#  define UART_IIR_INTID_BUSY        (0x07)                      /* Synopsys DW-UART Busy Detect (IIR & 0x0f == 0x07) */
 
                                                /* Bits 4-5: Reserved */
 #define UART_IIR_FIFOEN_SHIFT        (6)       /* Bits 6-7: RCVR FIFO interrupt */
@@ -376,8 +380,14 @@ struct u16550_s
   bool                   flow;      /* flow control (RTS/CTS) enabled */
 #endif
 #endif
-  uart_datawidth_t       rxtrigger; /* RX trigger level */
-  spinlock_t             lock;      /* Spinlock */
+  uart_datawidth_t       rxtrigger;      /* RX trigger level */
+#ifdef CONFIG_16550_RXERR_SQUELCH
+  uint16_t               rxerr_streak;   /* Consecutive BI/FE/PE RX errors */
+  bool                   rxsquelched;    /* RX IRQ masked on floating line */
+  bool                   rxshutdown;     /* Port closed / shutting down */
+  struct work_s          rxrecover_work; /* Floating-RX recovery probe */
+#endif
+  spinlock_t             lock;           /* Spinlock */
 };
 
 /****************************************************************************
