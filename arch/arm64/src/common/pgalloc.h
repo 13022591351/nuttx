@@ -77,9 +77,11 @@ static inline uintptr_t arm64_pgvaddr(uintptr_t paddr)
     {
       return paddr - CONFIG_ARCH_PGPOOL_PBASE + CONFIG_ARCH_PGPOOL_VBASE;
     }
-  else if (paddr >= CONFIG_RAM_START && paddr < CONFIG_RAM_END)
+  else if (paddr >= (uintptr_t)CONFIG_RAM_START &&
+           paddr < ((uintptr_t)CONFIG_RAM_START + (size_t)CONFIG_RAM_SIZE))
     {
-      return paddr - CONFIG_RAM_START + CONFIG_RAM_VSTART;
+      return paddr - (uintptr_t)CONFIG_RAM_START +
+             (uintptr_t)CONFIG_RAM_VSTART;
     }
 
   return 0;

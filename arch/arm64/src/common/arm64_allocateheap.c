@@ -104,9 +104,9 @@
  ****************************************************************************/
 
 #ifdef CONFIG_BUILD_KERNEL
-void up_allocate_kheap(void **heap_start, size_t *heap_size)
+void weak_function up_allocate_kheap(void **heap_start, size_t *heap_size)
 #else
-void up_allocate_heap(void **heap_start, size_t *heap_size)
+void weak_function up_allocate_heap(void **heap_start, size_t *heap_size)
 #endif
 {
 #if defined(CONFIG_BUILD_PROTECTED) && defined(CONFIG_MM_KERNEL_HEAP)
@@ -115,9 +115,11 @@ void up_allocate_heap(void **heap_start, size_t *heap_size)
    * of CONFIG_MM_KERNEL_HEAPSIZE (subject to alignment).
    */
 
+  const uintptr_t ram_end = (uintptr_t)CONFIG_RAM_START +
+                            (size_t)CONFIG_RAM_SIZE;
   uintptr_t ubase = (uintptr_t)USERSPACE->us_bssend +
                     CONFIG_MM_KERNEL_HEAPSIZE;
-  size_t    usize = CONFIG_RAM_END - ubase;
+  size_t    usize = ram_end - ubase;
 
   /* Return the user-space heap settings */
 
@@ -125,11 +127,13 @@ void up_allocate_heap(void **heap_start, size_t *heap_size)
   *heap_start = (void *)ubase;
   *heap_size  = usize;
 #else
+  const uintptr_t ram_end = (uintptr_t)CONFIG_RAM_START +
+                            (size_t)CONFIG_RAM_SIZE;
 
   /* Return the heap settings */
 
   *heap_start = g_idle_topstack;
-  *heap_size  = CONFIG_RAM_END - (size_t)g_idle_topstack;
+  *heap_size  = ram_end - (uintptr_t)g_idle_topstack;
   sinfo("heap_start=0x%p, heap_size=0x%"PRIx64"\n", *heap_start, *heap_size);
 #endif
 }

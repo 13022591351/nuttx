@@ -57,6 +57,7 @@ config ARCH_CHIP_A64
 
 config ARCH_CHIP_RK3399
 	bool "Rockchip RK3399"
+	select ARCH_ROCKCHIP
 	select ARCH_CORTEX_A53
 	select ARCH_HAVE_ADDRENV
 	select ARCH_HAVE_RESET
@@ -68,7 +69,9 @@ config ARCH_CHIP_RK3399
 
 config ARCH_CHIP_RK3588
 	bool "Rockchip RK3588 / RK3588S"
-	select ARCH_CORTEX_A55
+	select ARCH_ROCKCHIP
+	select ARCH_CORTEX_A76 if RK3588_JAILHOUSE_INMATE && (RK3588_AMP_CPU4 || RK3588_AMP_CPU5 || RK3588_AMP_CPU6 || RK3588_AMP_CPU7)
+	select ARCH_CORTEX_A55 if !RK3588_JAILHOUSE_INMATE || RK3588_AMP_CPU0 || RK3588_AMP_CPU1 || RK3588_AMP_CPU2 || RK3588_AMP_CPU3
 	select ARCH_HAVE_ADDRENV
 	select ARCH_HAVE_IRQPRIO
 	select ARCH_HAVE_IRQTRIGGER
@@ -370,6 +373,17 @@ config ARCH_CORTEX_A72
 	select ARCH_HAVE_FPU
 	select ARM64_HAVE_NEON
 
+config ARCH_CORTEX_A76
+	bool
+	default n
+	select ARCH_ARMV8A
+	select ARCH_HAVE_TRUSTZONE
+	select ARCH_DCACHE
+	select ARCH_ICACHE
+	select ARCH_HAVE_MMU
+	select ARCH_HAVE_FPU
+	select ARM64_HAVE_NEON
+
 config ARCH_CORTEX_R82
 	bool
 	default n
@@ -544,6 +558,14 @@ config ARM64_PA_BITS
 
 		The choice could be: 32, 36, 42, 48
 
+config ARM64_MAX_XLAT_TABLES
+	int "Maximum preallocated Stage-1 translation tables"
+	default 32 if ARM64_JAILHOUSE_INMATE
+	default 10
+	---help---
+		Number of 4KB translation tables preallocated for fine-grained
+		L2/L3 MMU page table construction.
+
 if ARCH_CHIP_AM62X
 source "arch/arm64/src/am62x/Kconfig"
 endif
@@ -591,5 +613,30 @@ endif
 if ARCH_CHIP_BCM2711
 source "arch/arm64/src/bcm2711/Kconfig"
 endif
+
+config ARCH_ROCKCHIP
+	bool
+	default n
+	---help---
+		Rockchip ARMv8-A SoC family (RK3399, RK3568, RK3576, RK3588).
+
+config ARM64_JAILHOUSE_INMATE
+	bool
+	default n
+	depends on !SMP
+	---help---
+		Run NuttX as a non-root Jailhouse EL1h inmate: forbids 1GB L1
+		MMU block mappings, limits set/way cache ops to private LoUIS,
+		and avoids global GICD re-initialization by configuring only
+		authorized SPIs on demand.
+
+config ARM64_GICR_SELF_BASE
+	hex "Inmate own GICv3 Redistributor physical base address"
+	default 0x0
+	depends on ARM64_JAILHOUSE_INMATE
+	---help---
+		Fallback physical base address of this inmate CPU's dedicated
+		GICv3 Redistributor window when the chip header does not define
+		GICR_SELF_BASE.
 
 endif # ARCH_ARM64

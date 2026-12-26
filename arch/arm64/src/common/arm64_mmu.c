@@ -200,13 +200,13 @@ static const struct arm_mmu_region g_mmu_nxrt_regions[] =
   MMU_REGION_FLAT_ENTRY("nx_data",
                         (uint64_t)_sdata,
                         (uint64_t)_szdata,
-                        MT_NORMAL | MT_RW | MT_SECURE),
+                        MT_NORMAL | MT_RW | MT_EXECUTE_NEVER | MT_SECURE),
 
 #ifdef CONFIG_BUILD_KERNEL
   MMU_REGION_FLAT_ENTRY("nx_pgpool",
                         (uint64_t)CONFIG_ARCH_PGPOOL_PBASE,
                         (uint64_t)CONFIG_ARCH_PGPOOL_SIZE,
-                        MT_NORMAL | MT_RW | MT_SECURE),
+                        MT_NORMAL | MT_RW | MT_EXECUTE_NEVER | MT_SECURE),
 #endif
 };
 
@@ -337,6 +337,18 @@ static void set_pte_block_desc(uint64_t *pte, uint64_t addr_pa,
   uint64_t desc = addr_pa;
   unsigned int mem_type;
 
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+  /* Strict Jailhouse invariant: 1GB L1 block mappings are forbidden to
+   * prevent speculative prefetch from faulting on unauthorized Stage-2
+   * regions (Hypervisor or sibling core DDR).
+   */
+
+  if (level < 2U)
+    {
+      PANIC();
+    }
+#endif
+
   desc |= (level == 3) ? PTE_PAGE_DESC : PTE_BLOCK_DESC;
 
   /* NS bit for security memory access from secure state */
@@ -358,44 +370,44 @@ static void set_pte_block_desc(uint64_t *pte, uint64_t addr_pa,
 
   switch (mem_type)
     {
-    case MT_DEVICE_NGNRNE:
-    case MT_DEVICE_NGNRE:
-    case MT_DEVICE_GRE:
-      {
-        /* Access to Device memory and non-cacheable memory are coherent
-         * for all observers in the system and are treated as
-         * Outer shareable, so, for these 2 types of memory,
-         * it is not strictly needed to set shareability field
-         */
+      case MT_DEVICE_NGNRNE:
+      case MT_DEVICE_NGNRE:
+      case MT_DEVICE_GRE:
+        {
+          /* Access to Device memory and non-cacheable memory are coherent
+           * for all observers in the system and are treated as
+           * Outer shareable, so, for these 2 types of memory,
+           * it is not strictly needed to set shareability field
+           */
 
-        desc |= PTE_BLOCK_DESC_OUTER_SHARE;
+          desc |= PTE_BLOCK_DESC_OUTER_SHARE;
 
-        /* Map device memory as execute-never */
+          /* Map device memory as execute-never */
 
-        desc |= PTE_BLOCK_DESC_PXN;
-        desc |= PTE_BLOCK_DESC_UXN;
-        break;
-      }
+          desc |= PTE_BLOCK_DESC_PXN;
+          desc |= PTE_BLOCK_DESC_UXN;
+          break;
+        }
 
-    case MT_NORMAL_NC:
-    case MT_NORMAL:
-      {
-        /* Make Normal RW memory as execute never */
+      case MT_NORMAL_NC:
+      case MT_NORMAL:
+        {
+          /* Make Normal RW memory as execute never */
 
-        if (attrs & MT_EXECUTE_NEVER)
-          {
-            desc |= PTE_BLOCK_DESC_PXN;
-          }
+          if (attrs & MT_EXECUTE_NEVER)
+            {
+              desc |= PTE_BLOCK_DESC_PXN;
+            }
 
-        if (mem_type == MT_NORMAL)
-          {
-            desc |= PTE_BLOCK_DESC_INNER_SHARE;
-          }
-        else
-          {
-            desc |= PTE_BLOCK_DESC_OUTER_SHARE;
-          }
-      }
+          if (mem_type == MT_NORMAL)
+            {
+              desc |= PTE_BLOCK_DESC_INNER_SHARE;
+            }
+          else
+            {
+              desc |= PTE_BLOCK_DESC_OUTER_SHARE;
+            }
+        }
     }
 
 #if defined(CONFIG_MMU_DEBUG) && defined(CONFIG_MMU_DUMP_PTE)
@@ -419,8 +431,10 @@ static uint64_t *new_prealloc_table(void)
 {
   static unsigned int table_idx;
 
-  __MMU_ASSERT(table_idx < CONFIG_MAX_XLAT_TABLES,
-               "Enough xlat tables not allocated");
+  if (table_idx >= CONFIG_MAX_XLAT_TABLES)
+    {
+      PANIC();
+    }
 
   return (uint64_t *)(xlat_tables[table_idx++]);
 }
@@ -435,7 +449,14 @@ static void split_pte_block_desc(uint64_t *pte, int level)
 
   /* get address size shift bits for next level */
 
-  int levelshift = LEVEL_TO_VA_SIZE_SHIFT(level + 1);
+  int levelshift;
+
+  if (level >= XLAT_TABLE_LEVEL_MAX)
+    {
+      PANIC();
+    }
+
+  levelshift = LEVEL_TO_VA_SIZE_SHIFT(level + 1);
 
 #ifdef CONFIG_MMU_DEBUG
   sinfo("Splitting existing PTE %p(L%d)\n", pte, level);
@@ -445,7 +466,7 @@ static void split_pte_block_desc(uint64_t *pte, int level)
 
   for (i = 0; i < XLAT_TABLE_ENTRIES; i++)
     {
-      new_table[i] = old_block_desc | (i << levelshift);
+      new_table[i] = old_block_desc | ((uint64_t)i << levelshift);
 
       if (level == 2)
         {
@@ -475,26 +496,44 @@ static void init_xlat_tables(const struct arm_mmu_region *region)
   sinfo("mmap: virt %lux phys %lux size %lux\n", virt, phys, size);
 #endif
 
+  if (size == 0U)
+    {
+      return;
+    }
+
   /* check minimum alignment requirement for given mmap region */
 
-  __MMU_ASSERT(((virt & (PAGE_SIZE - 1)) == 0) &&
-               ((size & (PAGE_SIZE - 1)) == 0),
-               "address/size are not page aligned\n");
+  if (((virt & (PAGE_SIZE - 1U)) != 0U) ||
+      ((phys & (PAGE_SIZE - 1U)) != 0U) ||
+      ((size & (PAGE_SIZE - 1U)) != 0U))
+    {
+      PANIC();
+    }
 
   while (size)
     {
-      __MMU_ASSERT(level <= XLAT_TABLE_LEVEL_MAX,
-                   "max translation table level exceeded\n");
+      if (level > XLAT_TABLE_LEVEL_MAX)
+        {
+          PANIC();
+        }
 
       /* Locate PTE for given virtual address and page table level */
 
       pte = calculate_pte_index(virt, level);
-      __MMU_ASSERT(pte != NULL, "pte not found\n");
+      if (pte == NULL)
+        {
+          PANIC();
+        }
 
       level_size = 1ULL << LEVEL_TO_VA_SIZE_SHIFT(level);
 
       if (size >= level_size && !(virt & (level_size - 1))
-          && ((level == 0 && CONFIG_ARM64_PA_BITS == 52) || level != 0))
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+          && (level >= 2U)
+#else
+          && ((level == 0 && CONFIG_ARM64_PA_BITS == 52) || level != 0)
+#endif
+         )
         {
           /* Given range fits into level size,
            * create block/page descriptor
@@ -522,37 +561,47 @@ static void init_xlat_tables(const struct arm_mmu_region *region)
           split_pte_block_desc(pte, level);
           level++;
         }
-      else if (pte_desc_type(pte) == PTE_TABLE_DESC)
+      else if ((level < XLAT_TABLE_LEVEL_MAX) &&
+               (pte_desc_type(pte) == PTE_TABLE_DESC))
         {
           level++;
+        }
+      else
+        {
+          PANIC();
         }
     }
 }
 
 static void setup_page_tables(void)
 {
-  uint64_t max_va = 0, max_pa = 0;
+  uint64_t max_va = 0;
+  uint64_t max_pa = 0;
   const struct arm_mmu_region *region;
   unsigned int index;
 
   for (index = 0; index < g_mmu_config.num_regions; index++)
     {
       region = &g_mmu_config.mmu_regions[index];
-      max_va = MAX(max_va, region->base_va + region->size);
-      max_pa = MAX(max_pa, region->base_pa + region->size);
+      if (region->size > 0)
+        {
+          max_va = MAX(max_va, region->base_va + region->size);
+          max_pa = MAX(max_pa, region->base_pa + region->size);
+        }
     }
 
-  __MMU_ASSERT(max_va <= (1ULL << CONFIG_ARM64_VA_BITS),
-               "Maximum VA not supported\n");
-  __MMU_ASSERT(max_pa <= (1ULL << CONFIG_ARM64_PA_BITS),
-               "Maximum PA not supported\n");
+  if (max_va > (1ULL << CONFIG_ARM64_VA_BITS) ||
+      max_pa > (1ULL << CONFIG_ARM64_PA_BITS))
+    {
+      PANIC();
+    }
 
   /* create translation tables for user provided platform regions */
 
   for (index = 0; index < g_mmu_config.num_regions; index++)
     {
       region = &g_mmu_config.mmu_regions[index];
-      if (region->size || region->attrs)
+      if (region->size > 0)
         {
           init_xlat_tables(region);
         }
@@ -563,7 +612,7 @@ static void setup_page_tables(void)
   for (index = 0; index < g_mmu_nxrt_config.num_regions; index++)
     {
       region = &g_mmu_nxrt_config.mmu_regions[index];
-      if (region->size || region->attrs)
+      if (region->size > 0)
         {
           init_xlat_tables(region);
         }
@@ -574,6 +623,7 @@ static void setup_page_tables(void)
 static void enable_mmu_el3(unsigned int flags)
 {
   uint64_t value;
+
   UNUSED(flags);
 
   /* Set MAIR, TCR and TBBR registers */
@@ -606,6 +656,7 @@ static void enable_mmu_el3(unsigned int flags)
 static void enable_mmu_el1(unsigned int flags)
 {
   uint64_t value;
+
   UNUSED(flags);
 
   /* Set MAIR, TCR and TBBR registers */

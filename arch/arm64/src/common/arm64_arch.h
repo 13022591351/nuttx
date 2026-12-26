@@ -198,6 +198,7 @@
 #define ICC_CTLR_EL1                S3_0_C12_C12_4
 #define ICC_CTLR_EL3                S3_6_C12_C12_4
 #define ICC_PMR_EL1                 S3_0_C4_C6_0
+#define ICC_BPR1_EL1                S3_0_C12_C12_3
 #define ICC_RPR_EL1                 S3_0_C12_C11_3
 #define ICC_IGRPEN1_EL3             S3_6_C12_C12_7
 #define ICC_IGRPEN0_EL1             S3_0_C12_C12_6
@@ -280,6 +281,11 @@
 
 #define CNTV_CTL_ENABLE_BIT         BIT(0)
 #define CNTV_CTL_IMASK_BIT          BIT(1)
+#define CNTV_CTL_ISTATUS_BIT        BIT(2)
+
+#define CNTP_CTL_ENABLE_BIT         BIT(0)
+#define CNTP_CTL_IMASK_BIT          BIT(1)
+#define CNTP_CTL_ISTATUS_BIT        BIT(2)
 
 /*  Maximum numbers of translation tables
  *      This option specifies the maximum numbers of translation tables
@@ -293,7 +299,11 @@
  *  to these memory regions.
  */
 
-#define CONFIG_MAX_XLAT_TABLES      10
+#ifdef CONFIG_ARM64_MAX_XLAT_TABLES
+#  define CONFIG_MAX_XLAT_TABLES    CONFIG_ARM64_MAX_XLAT_TABLES
+#else
+#  define CONFIG_MAX_XLAT_TABLES    10
+#endif
 
 #define L1_CACHE_SHIFT              (6)
 #define L1_CACHE_BYTES              BIT(L1_CACHE_SHIFT)

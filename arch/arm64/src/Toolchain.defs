@@ -40,6 +40,8 @@ else ifeq ($(CONFIG_ARCH_CORTEX_A57),y)
   ARCHCPUFLAGS += -mcpu=cortex-a57
 else ifeq ($(CONFIG_ARCH_CORTEX_A72),y)
   ARCHCPUFLAGS += -mcpu=cortex-a72
+else ifeq ($(CONFIG_ARCH_CORTEX_A76),y)
+  ARCHCPUFLAGS += -mcpu=cortex-a76
 else ifeq ($(CONFIG_ARCH_ARMV8A),y)
   ifeq ($(CONFIG_ARCH_AS_HAS_ARMV8_5),y)
     OPTION_MARCH = -march=armv8.5-a

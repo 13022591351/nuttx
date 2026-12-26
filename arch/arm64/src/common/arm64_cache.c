@@ -110,6 +110,7 @@ static inline uint32_t arm64_cache_get_info(uint32_t *sets, uint32_t *ways,
   write_sysreg((csselr & ~CSSELR_EL1_IND_MASK) |
                (icache << CSSELR_EL1_IND_SHIFT),
                csselr_el1);
+  UP_ISB();
 
   ccsidr = read_sysreg(ccsidr_el1);
 
@@ -124,6 +125,7 @@ static inline uint32_t arm64_cache_get_info(uint32_t *sets, uint32_t *ways,
     }
 
   write_sysreg(csselr, csselr_el1);
+  UP_ISB();
 
   return (1 << ((ccsidr & CCSIDR_EL1_LN_SZ_MASK) + 2)) * 4;
 }
@@ -225,7 +227,16 @@ static inline int arm64_dcache_all(int op)
 
   clidr_el1 = read_sysreg(clidr_el1);
 
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+  /* Under Jailhouse AMP, limit set/way cache maintenance to LoUIS
+   * (bits [23:21]: private L1D + private L2 of this core) so restarting
+   * an inmate never disturbs the shared L3 cache used by Linux.
+   */
+
+  loc = (clidr_el1 >> 21) & CLIDR_EL1_LOC_MASK;
+#else
   loc = (clidr_el1 >> CLIDR_EL1_LOC_SHIFT) & CLIDR_EL1_LOC_MASK;
+#endif
   if (!loc)
     {
       return 0;
@@ -388,7 +399,19 @@ size_t up_get_icache_size(void)
 
 void up_invalidate_icache_all(void)
 {
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+  /* Keep instruction cache invalidation local to this AMP core so we never
+   * broadcast IC IALLUIS across the Inner Shareable domain to Linux cores.
+   */
+
+  __asm__ volatile ("dsb nsh\n\t"
+                    "ic  iallu\n\t"
+                    "dsb nsh\n\t"
+                    "isb"
+                    : : : "memory");
+#else
   __ic_ialluis();
+#endif
 }
 
 /****************************************************************************
@@ -443,6 +466,7 @@ void up_invalidate_icache(uintptr_t start, uintptr_t end)
 void up_enable_icache(void)
 {
   uint64_t value = read_sysreg(sctlr_el1);
+
   write_sysreg((value | SCTLR_I_BIT), sctlr_el1);
   UP_ISB();
 }
@@ -464,6 +488,7 @@ void up_enable_icache(void)
 void up_disable_icache(void)
 {
   uint64_t value = read_sysreg(sctlr_el1);
+
   write_sysreg((value & ~SCTLR_I_BIT), sctlr_el1);
   UP_ISB();
 }
@@ -676,6 +701,7 @@ void up_enable_dcache(void)
 void up_disable_dcache(void)
 {
   uint64_t value = read_sysreg(sctlr_el1);
+
   write_sysreg((value & ~SCTLR_C_BIT), sctlr_el1);
   UP_ISB();
 }

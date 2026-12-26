@@ -181,9 +181,10 @@ real_start:
     add    x24, x24, #(SMP_STACK_SIZE)
 #  endif
 
-    /* Initialize percpu reg tpidr_el1 */
+    /* Initialize percpu reg tpidr_el1 and exception depth tpidrro_el0 */
 
     msr    tpidr_el1, xzr
+    msr    tpidrro_el0, xzr
     ldr    x25, =arm64_boot_secondary_c_routine
     bl     __reset_prep_c
 
@@ -198,20 +199,61 @@ primary_core:
 #else
     /* In some case, we need to boot one core in a SMP system,
      * To avoid the primary core disturbed by the other cores,
-     * we need keep the other cores into WFE loop
+     * we need keep the other cores into WFE loop.
+     * For Jailhouse AMP inmates, verify exact MPIDR_EL1 & 0xffff against
+     * CONFIG_ARM64_EXPECTED_MPID (0x0600 on CPU 6, 0x0700 on CPU 7).
      */
+#  ifdef CONFIG_ARM64_EXPECTED_MPID
+    mrs    x1, mpidr_el1
+    and    x1, x1, #0xffff
+    mov    x2, #CONFIG_ARM64_EXPECTED_MPID
+    cmp    x1, x2
+    bne    fail
+#  else
     get_cpu_id x1
     cmp    x1, #0
     bne    fail
+#  endif
+
+#  ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+    /* Clean & invalidate this inmate's full physical RAM window
+     * [_stext, CONFIG_RAM_START + CONFIG_RAM_SIZE) by VA==PA to PoC
+     * (shared L3) before touching stack, BSS, or Stage-1 MMU, so warm
+     * reloads never hit stale or dirty L3 lines over cacheable or NC RAM.
+     */
+
+    mrs    x0, ctr_el0
+    ubfx   x0, x0, #16, #4
+    mov    x3, #4
+    lsl    x3, x3, x0
+    sub    x4, x3, #1
+    ldr    x1, =_stext
+    bic    x1, x1, x4
+    ldr    x2, =CONFIG_RAM_START
+    ldr    x5, =CONFIG_RAM_SIZE
+    add    x2, x2, x5
+1:
+    cmp    x1, x2
+    b.hs   2f
+    dc     civac, x1
+    add    x1, x1, x3
+    b      1b
+2:
+    dsb    sy
+    ic     iallu
+    dsb    sy
+    isb
+#  endif
 
     /* load stack and entry point */
 
     ldr    x24, =(g_idle_stack + CONFIG_IDLETHREAD_STACKSIZE)
 #endif /* CONFIG_SMP */
 
-    /* Initialize percpu reg tpidr_el1 */
+    /* Initialize percpu reg tpidr_el1 and exception depth tpidrro_el0 */
 
     msr    tpidr_el1, xzr
+    msr    tpidrro_el0, xzr
     ldr    x25, =arm64_boot_primary_c_routine
 
     /* Prepare for calling C code */

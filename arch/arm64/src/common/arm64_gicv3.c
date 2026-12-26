@@ -85,6 +85,25 @@
 static unsigned long g_gic_rdists[CONFIG_SMP_NCPUS];
 static volatile spinlock_t g_gic_lock = SP_UNLOCKED;
 
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+/* Track per-SPI configuration applied on demand so up_enable_irq() can
+ * program GICD_IPRIORITYRn and GICD_ICFGRn ONLY for authorized cell SPIs
+ * without touching GICD_CTLR or iterating over foreign SPIs at init.
+ */
+
+static uint32_t g_spi_prio_set[(NR_IRQS + 31) / 32];
+static uint32_t g_spi_type_set[(NR_IRQS + 31) / 32];
+
+static inline uint64_t gicv3_self_irouter_affinity(void)
+{
+  /* GICD_IROUTERn affinity fields: Aff3[39:32], Aff2[23:16], Aff1[15:8],
+   * Aff0[7:0], matching MPIDR_EL1 & MPIDR_ID_MASK.
+   */
+
+  return GET_MPIDR() & MPIDR_ID_MASK;
+}
+#endif
+
 /***************************************************************************
  * Private Functions
  ***************************************************************************/
@@ -130,6 +149,9 @@ static int gic_wait_rwp(uint32_t intid)
 {
   uint32_t      rwp_mask;
   unsigned long base;
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+  unsigned int  timeout = 1000000U;
+#endif
 
   if (intid < GIC_SPI_INT_BASE)
     {
@@ -144,6 +166,12 @@ static int gic_wait_rwp(uint32_t intid)
 
   while (getreg32(base) & rwp_mask)
     {
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+      if (--timeout == 0U)
+        {
+          break;
+        }
+#endif
     }
 
   return 0;
@@ -176,50 +204,95 @@ static inline void arm64_gic_write_irouter(uint64_t val, unsigned int intid)
 
 int up_set_irq_type(int irq, int mode)
 {
-  uint32_t      idx  = irq / GIC_NUM_INTR_PER_REG;
+  uint32_t      idx;
   uint32_t      shift;
   uint32_t      val;
-  unsigned long base = GET_DIST_BASE(irq);
+  unsigned long base;
   irqstate_t    irq_flags;
 
-  if (!GIC_IS_SGI(irq))
+  if ((irq < GIC_PPI_INT_BASE) || (irq >= NR_IRQS))
     {
-      idx   = irq / GIC_NUM_CFG_PER_REG;
-      shift = (irq & (GIC_NUM_CFG_PER_REG - 1)) * 2;
-
-      /* GICD_ICFGR requires full 32-bit RMW operations.
-       * Each interrupt uses 2 bits; thus updates must be synchronized
-       * to avoid losing configuration in concurrent environments.
-       */
-
-      irq_flags = spin_lock_irqsave(&g_gic_lock);
-
-      val = getreg32(ICFGR(base, idx));
-      val &= ~(GICD_ICFGR_MASK << shift);
-      if (mode != IRQ_HIGH_LEVEL && mode != IRQ_LOW_LEVEL)
-        {
-          val |= (GICD_ICFGR_TYPE << shift);
-        }
-
-      putreg32(val, ICFGR(base, idx));
-      spin_unlock_irqrestore(&g_gic_lock, irq_flags);
-      return OK;
+      return -EINVAL;
     }
 
-  return -EINVAL;
+  base  = GET_DIST_BASE(irq);
+  idx   = irq / GIC_NUM_CFG_PER_REG;
+  shift = (irq & (GIC_NUM_CFG_PER_REG - 1)) * 2;
+
+  /* GICD_ICFGR requires full 32-bit RMW operations.
+   * Each interrupt uses 2 bits; thus updates must be synchronized
+   * to avoid losing configuration in concurrent environments.
+   */
+
+  irq_flags = spin_lock_irqsave(&g_gic_lock);
+
+  val = getreg32(ICFGR(base, idx));
+  val &= ~(GICD_ICFGR_MASK << shift);
+  if (mode != IRQ_HIGH_LEVEL && mode != IRQ_LOW_LEVEL)
+    {
+      val |= (GICD_ICFGR_TYPE << shift);
+    }
+
+  putreg32(val, ICFGR(base, idx));
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+  if (GIC_IS_SPI(irq))
+    {
+      g_spi_type_set[irq / 32] |= BIT(irq & 31);
+    }
+
+#endif
+  spin_unlock_irqrestore(&g_gic_lock, irq_flags);
+  return OK;
 }
 
 void arm64_gic_irq_enable(unsigned int intid)
 {
-  uint32_t mask = BIT(intid & (GIC_NUM_INTR_PER_REG - 1));
-  uint32_t idx  = intid / GIC_NUM_INTR_PER_REG;
+  uint32_t mask;
+  uint32_t idx;
+
+  if (intid >= NR_IRQS)
+    {
+      return;
+    }
+
+  mask = BIT(intid & (GIC_NUM_INTR_PER_REG - 1));
+  idx  = intid / GIC_NUM_INTR_PER_REG;
 
   /* Affinity routing is enabled for Non-secure state (GICD_CTLR.ARE_NS
    * is set to '1' when GIC distributor is initialized) ,so need to set
    * SPI's affinity, now set it to be the PE on which it is enabled.
    */
 
-#ifndef CONFIG_ARM64_GICV3_SPI_ROUTING_CPU0
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+  if (GIC_IS_SPI(intid))
+    {
+      /* Clear any stale Active bit left across warm cell reload before
+       * enabling this SPI for the first time.
+       */
+
+      if ((getreg32(ISENABLER(GIC_DIST_BASE, idx)) & mask) == 0U)
+        {
+          putreg32(mask, ICACTIVER(GIC_DIST_BASE, idx));
+        }
+
+      /* Because gicv3_dist_init() is skipped under Jailhouse, configure
+       * priority, level-high trigger, and physical MPIDR routing ONLY for
+       * this authorized SPI right before enabling it.
+       */
+
+      if ((g_spi_prio_set[intid / 32] & BIT(intid & 31)) == 0U)
+        {
+          up_prioritize_irq((int)intid, IRQ_DEFAULT_PRIORITY);
+        }
+
+      if ((g_spi_type_set[intid / 32] & BIT(intid & 31)) == 0U)
+        {
+          up_set_irq_type((int)intid, IRQ_HIGH_LEVEL);
+        }
+
+      arm64_gic_write_irouter(gicv3_self_irouter_affinity(), intid);
+    }
+#elif !defined(CONFIG_ARM64_GICV3_SPI_ROUTING_CPU0)
   if (GIC_IS_SPI(intid))
     {
       arm64_gic_write_irouter(up_cpu_index(), intid);
@@ -231,8 +304,16 @@ void arm64_gic_irq_enable(unsigned int intid)
 
 void arm64_gic_irq_disable(unsigned int intid)
 {
-  uint32_t mask = BIT(intid & (GIC_NUM_INTR_PER_REG - 1));
-  uint32_t idx  = intid / GIC_NUM_INTR_PER_REG;
+  uint32_t mask;
+  uint32_t idx;
+
+  if (intid >= NR_IRQS)
+    {
+      return;
+    }
+
+  mask = BIT(intid & (GIC_NUM_INTR_PER_REG - 1));
+  idx  = intid / GIC_NUM_INTR_PER_REG;
 
   putreg32(mask, ICENABLER(GET_DIST_BASE(intid), idx));
 
@@ -243,9 +324,17 @@ void arm64_gic_irq_disable(unsigned int intid)
 
 bool arm64_gic_irq_is_enabled(unsigned int intid)
 {
-  uint32_t mask = BIT(intid & (GIC_NUM_INTR_PER_REG - 1));
-  uint32_t idx  = intid / GIC_NUM_INTR_PER_REG;
+  uint32_t mask;
+  uint32_t idx;
   uint32_t val;
+
+  if (intid >= NR_IRQS)
+    {
+      return false;
+    }
+
+  mask = BIT(intid & (GIC_NUM_INTR_PER_REG - 1));
+  idx  = intid / GIC_NUM_INTR_PER_REG;
 
   val = getreg32(ISENABLER(GET_DIST_BASE(intid), idx));
 
@@ -419,11 +508,13 @@ static void gicv3_rdist_enable(unsigned long rdist)
       return;
     }
 
+#ifndef CONFIG_ARM64_JAILHOUSE_INMATE
   /* Power up sequence of the Redistributors for GIC600/GIC700
    * please check GICR_PWRR define at trm of GIC600/GIC700
    */
 
   putreg32(0x2, rdist + GICR_PWRR);
+#endif
 
   sys_clear_bit(rdist + GICR_WAKER, GICR_WAKER_PS);
 
@@ -459,8 +550,10 @@ static void gicv3_cpuif_init(void)
    * EL1S or EL1NS respectively. All interrupts will be delivered as irq.
    */
 
+#ifndef CONFIG_ARM64_JAILHOUSE_INMATE
   putreg32(IGROUPR_SGI_VAL, IGROUPR(base, 0));
   putreg32(0, IGROUPMODR(base, 0));
+#endif
 
   /* Clear any active IRQs in the CPU interface */
 
@@ -506,6 +599,17 @@ static void gicv3_cpuif_init(void)
         }
     }
 
+  /* Ensure EOImode=0 so aarm64_gic_eoi_irq() (ICC_EOIR1_EL1 only) drops
+   * priority AND deactivates interrupts even if a prior OS left EOImode=1.
+   */
+
+  if (eoi_mode)
+    {
+      icc_ctrl &= ~ICC_CTLR_EOIMODE_BIT;
+      write_sysreg(icc_ctrl, ICC_CTLR_EL1);
+      UP_ISB();
+    }
+
   /* Configure default priorities for SGI 0:15 and PPI 0:15. */
 
   for (intid = 0; intid < GIC_SPI_INT_BASE;
@@ -541,6 +645,12 @@ static void gicv3_cpuif_init(void)
 
   write_sysreg(GIC_IDLE_PRIO, ICC_PMR_EL1);
 
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+  /* Set binary point to 0 so all priority bits support preemption */
+
+  write_sysreg(0, ICC_BPR1_EL1);
+#endif
+
   /* Allow group1 interrupts */
 
   write_sysreg(1, ICC_IGRPEN1_EL1);
@@ -552,6 +662,7 @@ static void gicv3_cpuif_init(void)
   UP_ISB();
 }
 
+#ifndef CONFIG_ARM64_JAILHOUSE_INMATE
 static void gicv3_dist_init(void)
 {
   unsigned int  num_ints;
@@ -674,6 +785,7 @@ static void gicv3_dist_init(void)
   DEBUGVERIFY(irq_attach(GIC_SMP_CALL, nxsched_smp_call_handler, NULL));
 #endif
 }
+#endif /* !CONFIG_ARM64_JAILHOUSE_INMATE */
 
 void up_enable_irq(int irq)
 {
@@ -736,9 +848,34 @@ int up_prioritize_irq(int irq, int priority)
 
   if (irq >= 0 && irq < NR_IRQS)
     {
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+      /* Use 32-bit aligned RMW on IPRIORITYR so Jailhouse's word-based
+       * restrict_bitmask_access() preserves the target byte lane cleanly
+       * for non-4-byte-aligned SPI IDs.
+       */
+
+      const unsigned long reg_addr =
+        IPRIORITYR(base, ((unsigned int)irq & ~3u));
+      const unsigned int  shift    = ((unsigned int)irq & 3u) * 8u;
+      irqstate_t          irq_flags;
+      uint32_t            val;
+
+      irq_flags = spin_lock_irqsave(&g_gic_lock);
+      val = getreg32(reg_addr);
+      val &= ~(0xffu << shift);
+      val |= ((uint32_t)(priority & GIC_PRI_MASK) << shift);
+      putreg32(val, reg_addr);
+      if (GIC_IS_SPI(irq))
+        {
+          g_spi_prio_set[irq / 32] |= BIT(irq & 31);
+        }
+
+      spin_unlock_irqrestore(&g_gic_lock, irq_flags);
+#else
       /* PRIORITYR registers provide byte access */
 
       putreg8(priority & GIC_PRI_MASK, IPRIORITYR(base, irq));
+#endif
       return OK;
     }
 
@@ -762,6 +899,7 @@ void up_affinity_irq(int irq, cpu_set_t cpuset)
        */
 
       uint64_t mpid = arm64_get_mpid(ffs(cpuset) - 1);
+
       arm64_gic_write_irouter(mpid, irq);
     }
 }
@@ -958,6 +1096,22 @@ static int gic_validate_redist_version(void)
     }
 
   typer           = getreg64(redist_base + GICR_TYPER);
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+  {
+    const uint32_t gicr_aff = (uint32_t)(typer >> 32);
+    const uint64_t mpidr    = read_sysreg(mpidr_el1);
+    const uint32_t cpu_aff  = (uint32_t)(((mpidr >> 8) & 0xff000000ull) |
+                                         (mpidr & 0x00ffffffull));
+
+    if (gicr_aff != cpu_aff)
+      {
+        serr("GICR affinity mismatch: GICR=0x%08" PRIx32
+             " MPIDR=0x%08" PRIx32 "\n", gicr_aff, cpu_aff);
+        return -ENODEV;
+      }
+  }
+
+#endif
   has_vlpis      &= !!(typer & GICR_TYPER_VLPIS);
   has_direct_lpi &= !!(typer & GICR_TYPER_DIRECTLPIS);
   ppi_nr          = MIN(GICR_TYPER_NR_PPIS(typer), ppi_nr);
@@ -981,8 +1135,20 @@ static void arm64_gic_init(void)
   int       err;
 
   cpu               = this_cpu();
+#ifdef CONFIG_ARM64_JAILHOUSE_INMATE
+  /* Pin strictly to this physical core's own GICR window; never index
+   * from GICR_BASE + 0 (CPU 0 / Linux Root Cell).
+   */
+
+#  ifdef GICR_SELF_BASE
+  g_gic_rdists[cpu] = GICR_SELF_BASE;
+#  else
+  g_gic_rdists[cpu] = CONFIG_ARM64_GICR_SELF_BASE;
+#  endif
+#else
   g_gic_rdists[cpu] = CONFIG_GICR_BASE +
                       up_cpu_index() * CONFIG_GICR_OFFSET;
+#endif
 
   err = gic_validate_redist_version();
   if (err)
@@ -1012,7 +1178,9 @@ int arm64_gic_initialize(void)
       return err;
     }
 
+#ifndef CONFIG_ARM64_JAILHOUSE_INMATE
   gicv3_dist_init();
+#endif
 
   arm64_gic_init();
 
