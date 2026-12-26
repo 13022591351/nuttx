@@ -142,19 +142,34 @@ file(APPEND ${CONFIG_H}
 file(APPEND ${CONFIG_H} " * the beginning of RAM plus the RAM size.\n")
 file(APPEND ${CONFIG_H} " */\n\n")
 file(APPEND ${CONFIG_H} "#ifndef CONFIG_RAM_END\n")
+file(APPEND ${CONFIG_H} "#  ifdef __ASSEMBLY__\n")
 file(APPEND ${CONFIG_H}
-     "#  define CONFIG_RAM_END (CONFIG_RAM_START+CONFIG_RAM_SIZE)\n")
+     "#    define CONFIG_RAM_END (CONFIG_RAM_START+CONFIG_RAM_SIZE)\n")
+file(APPEND ${CONFIG_H} "#  else\n")
+file(APPEND ${CONFIG_H}
+     "#    define CONFIG_RAM_END (0UL + CONFIG_RAM_START + CONFIG_RAM_SIZE)\n")
+file(APPEND ${CONFIG_H} "#  endif\n")
 file(APPEND ${CONFIG_H} "#endif\n\n")
 file(APPEND ${CONFIG_H} "#ifndef CONFIG_RAM_VEND\n")
+file(APPEND ${CONFIG_H} "#  ifdef __ASSEMBLY__\n")
 file(APPEND ${CONFIG_H}
-     "#  define CONFIG_RAM_VEND (CONFIG_RAM_VSTART+CONFIG_RAM_SIZE)\n")
+     "#    define CONFIG_RAM_VEND (CONFIG_RAM_VSTART+CONFIG_RAM_SIZE)\n")
+file(APPEND ${CONFIG_H} "#  else\n")
+file(APPEND ${CONFIG_H}
+     "#    define CONFIG_RAM_VEND (0UL + CONFIG_RAM_VSTART + CONFIG_RAM_SIZE)\n")
+file(APPEND ${CONFIG_H} "#  endif\n")
 file(APPEND ${CONFIG_H} "#endif\n\n")
 file(APPEND ${CONFIG_H}
      "/* If the end of FLASH is not specified then it is assumed to be\n")
 file(APPEND ${CONFIG_H} " * the beginning of FLASH plus the FLASH size.\n")
 file(APPEND ${CONFIG_H} " */\n\n")
 file(APPEND ${CONFIG_H} "#ifndef CONFIG_FLASH_END\n")
+file(APPEND ${CONFIG_H} "#  ifdef __ASSEMBLY__\n")
 file(APPEND ${CONFIG_H}
-     "#  define CONFIG_FLASH_END (CONFIG_FLASH_START+CONFIG_FLASH_SIZE)\n")
+     "#    define CONFIG_FLASH_END (CONFIG_FLASH_START+CONFIG_FLASH_SIZE)\n")
+file(APPEND ${CONFIG_H} "#  else\n")
+file(APPEND ${CONFIG_H}
+     "#    define CONFIG_FLASH_END (0UL + CONFIG_FLASH_START + CONFIG_FLASH_SIZE)\n")
+file(APPEND ${CONFIG_H} "#  endif\n")
 file(APPEND ${CONFIG_H} "#endif\n\n")
 file(APPEND ${CONFIG_H} "#endif /* __INCLUDE_NUTTX_CONFIG_H */\n")
