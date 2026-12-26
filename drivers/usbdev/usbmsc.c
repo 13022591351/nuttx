@@ -1488,29 +1488,25 @@ int usbmsc_bindlun(FAR void *handle, FAR const char *drvrpath,
 
   priv = &alloc->dev;
 
-#ifdef CONFIG_DEBUG_FEATURES
   if (!priv->luntab)
     {
       usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_INTERNALCONFUSION1), 0);
       return -EIO;
     }
 
-  if (lunno > priv->nluns)
+  if (lunno >= priv->nluns)
     {
       usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_BINDLUNINVALIDARGS2), 0);
       return -EINVAL;
     }
-#endif
 
   lun = &priv->luntab[lunno];
 
-#ifdef CONFIG_DEBUG_FEATURES
   if (lun->inode != NULL)
     {
       usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_LUNALREADYBOUND), 0);
       return -EBUSY;
     }
-#endif
 
   /* Open the block driver */
 
@@ -1527,7 +1523,8 @@ int usbmsc_bindlun(FAR void *handle, FAR const char *drvrpath,
       inode->u.i_bops->geometry(inode, &geo) != OK || !geo.geo_available)
     {
       usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_NOGEOMETRY), 0);
-      return -ENODEV;
+      ret = -ENODEV;
+      goto errout_with_driver;
     }
 
   /* Verify that the partition parameters are valid */
@@ -1535,16 +1532,18 @@ int usbmsc_bindlun(FAR void *handle, FAR const char *drvrpath,
   if (startsector >= geo.geo_nsectors)
     {
       usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_BINDLUNINVALIDARGS3), 0);
-      return -EDOM;
+      ret = -EDOM;
+      goto errout_with_driver;
     }
   else if (nsectors == 0)
     {
       nsectors = geo.geo_nsectors - startsector;
     }
-  else if (startsector + nsectors >= geo.geo_nsectors)
+  else if (nsectors > geo.geo_nsectors - startsector)
     {
       usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_BINDLUNINVALIDARGS4), 0);
-      return -EDOM;
+      ret = -EDOM;
+      goto errout_with_driver;
     }
 
   /* Initialize the LUN structure */
@@ -1576,7 +1575,8 @@ int usbmsc_bindlun(FAR void *handle, FAR const char *drvrpath,
         {
           usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_ALLOCIOBUFFER),
                    geo.geo_sectorsize);
-          return -ENOMEM;
+          ret = -ENOMEM;
+          goto errout_with_driver;
         }
 
       priv->iosize = iosize;
@@ -1594,7 +1594,8 @@ int usbmsc_bindlun(FAR void *handle, FAR const char *drvrpath,
         {
           usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_REALLOCIOBUFFER),
                    geo.geo_sectorsize);
-          return -ENOMEM;
+          ret = -ENOMEM;
+          goto errout_with_driver;
         }
 
       kmm_free(priv->iobuffer);
@@ -1618,6 +1619,14 @@ int usbmsc_bindlun(FAR void *handle, FAR const char *drvrpath,
     }
 
   return OK;
+
+errout_with_driver:
+  if (inode != NULL)
+    {
+      close_blockdriver(inode);
+    }
+
+  return ret;
 }
 
 /****************************************************************************
@@ -1652,19 +1661,17 @@ int usbmsc_unbindlun(FAR void *handle, unsigned int lunno)
 
   priv = &alloc->dev;
 
-#ifdef CONFIG_DEBUG_FEATURES
   if (!priv->luntab)
     {
       usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_INTERNALCONFUSION2), 0);
       return -EIO;
     }
 
-  if (lunno > priv->nluns)
+  if (lunno >= priv->nluns)
     {
       usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_UNBINDLUNINVALIDARGS2), 0);
       return -EINVAL;
     }
-#endif
 
   lun = &priv->luntab[lunno];
   ret = nxmutex_lock(&priv->thlock);
