@@ -34,6 +34,7 @@
 #include <sys/types.h>
 
 #include <nuttx/mutex.h>
+#include <nuttx/queue.h>
 #include <nuttx/semaphore.h>
 #include <nuttx/list.h>
 #include <nuttx/wqueue.h>
@@ -52,6 +53,15 @@
 
 struct usr_wqueue_s;
 
+/* This structure describes one synchronous cancellation waiter. */
+
+struct usr_work_waiter_s
+{
+  dq_entry_t               node;       /* Waiter queue link */
+  sem_t                    sem;        /* Per-waiter completion semaphore */
+  bool                     posted;     /* True once worker has posted sem */
+};
+
 /* This structure describes one user-mode worker thread. */
 
 struct usr_worker_s
@@ -59,8 +69,7 @@ struct usr_worker_s
   pid_t                    tid;        /* Worker thread ID */
   FAR struct work_s       *work;       /* Work currently being processed */
   FAR struct usr_wqueue_s *wqueue;     /* Parent work queue */
-  sem_t                    wait;       /* Wait for the current work */
-  uint16_t                 wait_count; /* Number of synchronous waiters */
+  dq_queue_t               waiters;    /* Synchronous cancellation waiters */
 };
 
 /* This structure defines the state of one user-mode work queue. */

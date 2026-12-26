@@ -226,6 +226,8 @@ static int work_thread(int argc, FAR char *argv[])
 
       if (!list_is_empty(&wqueue->expired))
         {
+          FAR dq_entry_t *entry;
+
           work = list_first_entry(&wqueue->expired, struct work_s, node);
 
           list_delete(&work->node);
@@ -263,10 +265,13 @@ static int work_thread(int argc, FAR char *argv[])
 
           /* Check if someone is waiting, if so, wakeup it */
 
-          while (kworker->wait_count > 0)
+          while ((entry = dq_remfirst(&kworker->waiters)) != NULL)
             {
-              kworker->wait_count--;
-              nxsem_post(&kworker->wait);
+              FAR struct kwork_waiter_s *waiter =
+                (FAR struct kwork_waiter_s *)entry;
+
+              waiter->posted = true;
+              nxsem_post(&waiter->sem);
             }
 
           if (wqueue->exit)
@@ -316,7 +321,6 @@ static int work_thread_create(FAR const char *name, int priority,
   char arg1[32];
   irqstate_t flags;
   int created = 0;
-  int initialized = 0;
   int wndx;
   int pid;
   FAR void *stack = NULL;
@@ -329,8 +333,7 @@ static int work_thread_create(FAR const char *name, int priority,
 
   for (wndx = 0; wndx < wqueue->nthreads; wndx++)
     {
-      nxsem_init(&worker[wndx].wait, 0, 0);
-      initialized++;
+      dq_init(&worker[wndx].waiters);
 
       snprintf(arg0, sizeof(arg0), "%p", wqueue);
       snprintf(arg1, sizeof(arg1), "%p", &worker[wndx]);
@@ -383,10 +386,10 @@ errout_with_threads:
       nxsem_wait_uninterruptible(&wqueue->exsem);
     }
 
-  for (wndx = 0; wndx < initialized; wndx++)
+  for (wndx = 0; wndx < created; wndx++)
     {
       worker[wndx].pid = INVALID_PROCESS_ID;
-      nxsem_destroy(&worker[wndx].wait);
+      dq_init(&worker[wndx].waiters);
     }
 
   nxsem_reset(&wqueue->sem, 0);
@@ -566,11 +569,6 @@ int work_queue_free(FAR struct kwork_wqueue_s *wqueue)
   for (wndx = 0; wndx < wqueue->nthreads; wndx++)
     {
       nxsem_wait_uninterruptible(&wqueue->exsem);
-    }
-
-  for (wndx = 0; wndx < wqueue->nthreads; wndx++)
-    {
-      nxsem_destroy(&worker[wndx].wait);
     }
 
   nxsem_destroy(&wqueue->sem);

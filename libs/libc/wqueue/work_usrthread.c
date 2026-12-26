@@ -63,8 +63,7 @@ static struct usr_worker_s g_usrworker =
   0,
   NULL,
   &g_usrwork,
-  SEM_INITIALIZER(0),
-  0,
+  { NULL, NULL },
 };
 
 struct usr_wqueue_s g_usrwork =
@@ -171,6 +170,8 @@ static pthread_addr_t work_pthread(pthread_addr_t arg)
 
               if (callback != NULL)
                 {
+                  FAR dq_entry_t *entry;
+
                   /* Extract the work argument before unlocking the queue. */
 
                   work_arg = work->arg;
@@ -214,10 +215,13 @@ static pthread_addr_t work_pthread(pthread_addr_t arg)
 
                   worker->work = NULL;
 
-                  while (worker->wait_count > 0)
+                  while ((entry = dq_remfirst(&worker->waiters)) != NULL)
                     {
-                      worker->wait_count--;
-                      nxsem_post(&worker->wait);
+                      FAR struct usr_work_waiter_s *waiter =
+                        (FAR struct usr_work_waiter_s *)entry;
+
+                      waiter->posted = true;
+                      nxsem_post(&waiter->sem);
                     }
 
                   if (wqueue->exit)
@@ -255,11 +259,11 @@ static pthread_addr_t work_pthread(pthread_addr_t arg)
            * Interrupts will be re-enabled while we wait.
            */
 
-          clock_gettime(CLOCK_REALTIME, &now);
+          clock_gettime(CLOCK_MONOTONIC, &now);
           clock_ticks2time(&delay, next);
           clock_timespec_add(&now, &delay, &rqtp);
 
-          nxsem_timedwait(&wqueue->wake, &rqtp);
+          nxsem_clockwait(&wqueue->wake, CLOCK_MONOTONIC, &rqtp);
         }
     }
 
@@ -432,17 +436,12 @@ FAR struct kwork_wqueue_s *work_queue_create(FAR const char *name,
   for (wndx = 0; wndx < nthreads; wndx++)
     {
       wqueue->worker[wndx].wqueue = wqueue;
-      nxsem_init(&wqueue->worker[wndx].wait, 0, 0);
+      dq_init(&wqueue->worker[wndx].waiters);
     }
 
   ret = work_thread_create(name, priority, stack_addr, stack_size, wqueue);
   if (ret < 0)
     {
-      for (wndx = 0; wndx < nthreads; wndx++)
-        {
-          nxsem_destroy(&wqueue->worker[wndx].wait);
-        }
-
       nxsem_destroy(&wqueue->wake);
       nxmutex_destroy(&wqueue->lock);
       free(wqueue);
@@ -508,7 +507,6 @@ int work_queue_free(FAR struct kwork_wqueue_s *handle)
   for (wndx = 0; wndx < wqueue->nthreads; wndx++)
     {
       pthread_join(wqueue->worker[wndx].tid, NULL);
-      nxsem_destroy(&wqueue->worker[wndx].wait);
     }
 
   nxsem_destroy(&wqueue->wake);

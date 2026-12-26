@@ -82,7 +82,13 @@ static int work_qcancel(FAR struct usr_wqueue_s *wqueue, bool sync,
 
   for (; ; )
     {
-      FAR sem_t *sync_wait = NULL;
+      struct usr_work_waiter_s waiter =
+        {
+          { NULL, NULL },
+          SEM_INITIALIZER(0),
+          false
+        };
+      int matched_wndx = -1;
       int wndx;
 
       /* Get exclusive access to the work queue */
@@ -111,8 +117,8 @@ static int work_qcancel(FAR struct usr_wqueue_s *wqueue, bool sync,
 
               if (worker->work == work && self != worker->tid)
                 {
-                  worker->wait_count++;
-                  sync_wait = &worker->wait;
+                  dq_addlast(&waiter.node, &worker->waiters);
+                  matched_wndx = wndx;
                   break;
                 }
             }
@@ -120,12 +126,28 @@ static int work_qcancel(FAR struct usr_wqueue_s *wqueue, bool sync,
 
       nxmutex_unlock(&wqueue->lock);
 
-      if (sync_wait == NULL)
+      if (matched_wndx < 0)
         {
           return OK;
         }
 
-      nxsem_wait_uninterruptible(sync_wait);
+      ret = nxsem_wait_uninterruptible(&waiter.sem);
+      if (ret < 0)
+        {
+          while (nxmutex_lock(&wqueue->lock) < 0);
+
+          if (!waiter.posted)
+            {
+              dq_rem(&waiter.node,
+                     &wqueue->worker[matched_wndx].waiters);
+            }
+
+          nxmutex_unlock(&wqueue->lock);
+          nxsem_destroy(&waiter.sem);
+          return ret;
+        }
+
+      nxsem_destroy(&waiter.sem);
     }
 }
 

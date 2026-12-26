@@ -34,6 +34,7 @@
 
 #include <nuttx/clock.h>
 #include <nuttx/list.h>
+#include <nuttx/queue.h>
 #include <nuttx/wqueue.h>
 #include <nuttx/spinlock.h>
 
@@ -59,14 +60,22 @@
  * Public Type Definitions
  ****************************************************************************/
 
+/* This represents one synchronous cancellation waiter */
+
+struct kwork_waiter_s
+{
+  dq_entry_t        node;      /* Waiter queue link */
+  sem_t             sem;       /* Per-waiter completion semaphore */
+  bool              posted;    /* True once worker has posted sem */
+};
+
 /* This represents one worker */
 
 struct kworker_s
 {
   pid_t             pid;       /* The task ID of the worker thread */
   FAR struct work_s *work;     /* The work structure */
-  sem_t             wait;      /* Sync waiting for worker done */
-  int16_t           wait_count;
+  dq_queue_t        waiters;   /* Synchronous cancellation waiters */
 };
 
 /* This structure defines the state of one kernel-mode work queue */

@@ -64,8 +64,15 @@ static int work_qcancel(FAR struct kwork_wqueue_s *wqueue, bool sync,
   for (; ; )
     {
       FAR struct kworker_s *worker = wq_get_worker(wqueue);
-      FAR sem_t *sync_wait = NULL;
+      struct kwork_waiter_s waiter =
+        {
+          { NULL, NULL },
+          SEM_INITIALIZER(0),
+          false
+        };
+      int matched_wndx = -1;
       int wndx;
+      int ret;
 
       /* Cancelling the work is simply a matter of removing the work
        * structure from the work queue.  This must be done with interrupts
@@ -91,8 +98,8 @@ static int work_qcancel(FAR struct kwork_wqueue_s *wqueue, bool sync,
             {
               if (worker[wndx].work == work && worker[wndx].pid != self)
                 {
-                  worker[wndx].wait_count++;
-                  sync_wait = &worker[wndx].wait;
+                  dq_addlast(&waiter.node, &worker[wndx].waiters);
+                  matched_wndx = wndx;
                   break;
                 }
             }
@@ -100,12 +107,26 @@ static int work_qcancel(FAR struct kwork_wqueue_s *wqueue, bool sync,
 
       spin_unlock_irqrestore(&wqueue->lock, flags);
 
-      if (sync_wait == NULL)
+      if (matched_wndx < 0)
         {
           return OK;
         }
 
-      nxsem_wait_uninterruptible(sync_wait);
+      ret = nxsem_wait_uninterruptible(&waiter.sem);
+      if (ret < 0)
+        {
+          flags = spin_lock_irqsave(&wqueue->lock);
+          if (!waiter.posted)
+            {
+              dq_rem(&waiter.node, &worker[matched_wndx].waiters);
+            }
+
+          spin_unlock_irqrestore(&wqueue->lock, flags);
+          nxsem_destroy(&waiter.sem);
+          return ret;
+        }
+
+      nxsem_destroy(&waiter.sem);
     }
 }
 
