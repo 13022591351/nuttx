@@ -1,6 +1,8 @@
 //***************************************************************************
 // libs/libxx/libminiabi/libxx_deletea.cxx
 //
+// SPDX-License-Identifier: Apache-2.0
+//
 // Licensed to the Apache Software Foundation (ASF) under one or more
 // contributor license agreements.  See the NOTICE file distributed with
 // this work for additional information regarding copyright ownership.  The
@@ -41,7 +43,7 @@ void operator delete[](FAR void *ptr) throw()
   lib_free(ptr);
 }
 
-#ifdef CONFIG_HAVE_CXX14
+#if __cplusplus >= 201402L || defined(CONFIG_HAVE_CXX14)
 
 //***************************************************************************
 // Operators
@@ -51,9 +53,34 @@ void operator delete[](FAR void *ptr) throw()
 // Name: delete[]
 //***************************************************************************
 
-void operator delete[](FAR void *ptr, std::size_t size)
+void operator delete[](FAR void *ptr, std::size_t size) noexcept
 {
+  (void)size;
   lib_free(ptr);
 }
 
-#endif /* CONFIG_HAVE_CXX14 */
+#endif /* __cplusplus >= 201402L || CONFIG_HAVE_CXX14 */
+
+#if __cplusplus >= 201103L
+#  if !defined(_NEW) && !defined(_LIBCPP_NEW) && !defined(_CXX_ALIGN_VAL_T)
+#    define _CXX_ALIGN_VAL_T 1
+namespace std
+{
+  enum class align_val_t : size_t {};
+}
+#  endif
+
+void operator delete[](FAR void *ptr, std::align_val_t al) noexcept
+{
+  (void)al;
+  lib_free(ptr);
+}
+
+void operator delete[](FAR void *ptr, std::size_t size,
+                       std::align_val_t al) noexcept
+{
+  (void)size;
+  (void)al;
+  lib_free(ptr);
+}
+#endif

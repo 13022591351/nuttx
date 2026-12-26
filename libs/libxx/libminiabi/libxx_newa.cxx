@@ -72,8 +72,6 @@ FAR void *operator new[](std::size_t nbytes)
     }
 #endif
 
-  DEBUGASSERT(alloc != NULL);
-
   // Return the allocated value
 
   return alloc;
@@ -87,3 +85,28 @@ FAR void *operator new[](std::size_t nbytes, FAR void *ptr)
 
   return ptr;
 }
+
+#if __cplusplus >= 201103L
+#  if !defined(_NEW) && !defined(_LIBCPP_NEW) && !defined(_CXX_ALIGN_VAL_T)
+#    define _CXX_ALIGN_VAL_T 1
+namespace std
+{
+  enum class align_val_t : size_t {};
+}
+#  endif
+
+FAR void *operator new[](std::size_t nbytes, std::align_val_t al)
+{
+  std::size_t alignment = static_cast<std::size_t>(al);
+  FAR void *alloc = lib_memalign(alignment, (nbytes > 0) ? nbytes : 1);
+
+#ifdef CONFIG_DEBUG_ERROR
+  if (alloc == 0)
+    {
+      _err("ERROR: Failed to allocate aligned array memory\n");
+    }
+#endif
+
+  return alloc;
+}
+#endif
