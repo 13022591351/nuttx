@@ -26,6 +26,18 @@ include common/Make.defs
 
 CHIP_CSRCS = rk3588_boot.c rk3588_serial.c
 
+ifeq ($(CONFIG_RK3588_JAILHOUSE_INMATE),y)
+CHIP_CSRCS += rk3588_allocateheap.c
+endif
+
+ifeq ($(CONFIG_RK3588_SPI),y)
+CHIP_CSRCS += rk3588_spi.c
+endif
+
+ifeq ($(CONFIG_RK3588_PCIE2X1L2),y)
+CHIP_CSRCS += rk3588_pcie.c
+endif
+
 ifeq ($(CONFIG_ARCH_EARLY_PRINT),y)
 CHIP_ASRCS = rk3588_lowputc.S
 endif

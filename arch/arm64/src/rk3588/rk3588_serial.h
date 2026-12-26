@@ -1,0 +1,178 @@
+/****************************************************************************
+ * arch/arm64/src/rk3588/rk3588_serial.h
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.  The
+ * ASF licenses this file to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance with the
+ * License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+ * License for the specific language governing permissions and limitations
+ * under the License.
+ *
+ ****************************************************************************/
+
+#ifndef __ARCH_ARM64_SRC_RK3588_RK3588_SERIAL_H
+#define __ARCH_ARM64_SRC_RK3588_RK3588_SERIAL_H
+
+/****************************************************************************
+ * Included Files
+ ****************************************************************************/
+
+#include <nuttx/config.h>
+#include <arch/board/board.h>
+#include <arch/chip/irq.h>
+
+#include "hardware/rk3588_memorymap.h"
+
+/****************************************************************************
+ * Pre-processor Definitions
+ ****************************************************************************/
+
+/* Default DW-APB UART input clock (overridable in board.h) */
+
+#ifdef RK3588_UART_CLK_FREQUENCY
+#  define RK3588_UART_CLK_DEFAULT  RK3588_UART_CLK_FREQUENCY
+#else
+#  define RK3588_UART_CLK_DEFAULT  24000000
+#endif
+
+/* Resolve console UART base, IRQ, clock, and baudrate from SoC Kconfig.
+ * Falls back to the first enabled RK3588_UARTx or legacy 16550_UART0 so
+ * upstream bare-metal defconfigs (e.g. orangepi-5-pro) remain compatible.
+ */
+
+#if defined(CONFIG_UART0_SERIAL_CONSOLE) && defined(CONFIG_RK3588_UART0)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART0_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART0
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART0_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_UART1_SERIAL_CONSOLE) && defined(CONFIG_RK3588_UART1)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART1_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART1
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART1_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_UART2_SERIAL_CONSOLE) && defined(CONFIG_RK3588_UART2)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART2_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART2
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART2_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_UART3_SERIAL_CONSOLE) && defined(CONFIG_RK3588_UART3)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART3_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART3
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART3_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_UART4_SERIAL_CONSOLE) && defined(CONFIG_RK3588_UART4)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART4_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART4
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART4_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_UART5_SERIAL_CONSOLE) && defined(CONFIG_RK3588_UART5)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART5_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART5
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART5_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_UART6_SERIAL_CONSOLE) && defined(CONFIG_RK3588_UART6)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART6_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART6
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART6_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_UART7_SERIAL_CONSOLE) && defined(CONFIG_RK3588_UART7)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART7_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART7
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART7_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_UART8_SERIAL_CONSOLE) && defined(CONFIG_RK3588_UART8)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART8_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART8
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART8_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_UART9_SERIAL_CONSOLE) && defined(CONFIG_RK3588_UART9)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART9_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART9
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART9_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_16550_UART0_BASE)
+#  define RK3588_CONSOLE_UART_BASE   CONFIG_16550_UART0_BASE
+#  define RK3588_CONSOLE_UART_IRQ    CONFIG_16550_UART0_IRQ
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_16550_UART0_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  CONFIG_16550_UART0_CLOCK
+#elif defined(CONFIG_RK3588_UART0)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART0_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART0
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART0_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_RK3588_UART1)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART1_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART1
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART1_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_RK3588_UART2)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART2_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART2
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART2_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_RK3588_UART3)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART3_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART3
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART3_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_RK3588_UART4)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART4_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART4
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART4_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_RK3588_UART5)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART5_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART5
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART5_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_RK3588_UART6)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART6_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART6
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART6_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_RK3588_UART7)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART7_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART7
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART7_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_RK3588_UART8)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART8_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART8
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART8_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#elif defined(CONFIG_RK3588_UART9)
+#  define RK3588_CONSOLE_UART_BASE   RK3588_UART9_BASE
+#  define RK3588_CONSOLE_UART_IRQ    RK3588_IRQ_UART9
+#  define RK3588_CONSOLE_UART_BAUD   CONFIG_UART9_BAUD
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#else
+#  define RK3588_CONSOLE_UART_BASE   0
+#  define RK3588_CONSOLE_UART_IRQ    0
+#  define RK3588_CONSOLE_UART_BAUD   115200
+#  define RK3588_CONSOLE_UART_CLOCK  RK3588_UART_CLK_DEFAULT
+#endif
+
+#ifndef __ASSEMBLY__
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+void rk3588_console_reattach_irq(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* __ASSEMBLY__ */
+
+#endif /* __ARCH_ARM64_SRC_RK3588_RK3588_SERIAL_H */

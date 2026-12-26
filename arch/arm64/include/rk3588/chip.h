@@ -28,40 +28,55 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
+#include <arch/chip/pinmap.h>
 
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
 
-/* Rockchip RK3588 / RK3588S GICv3 base addresses.  The upstream device tree
- * places the distributor at 0xfe600000 and the redistributor window at
- * 0xfe680000.
+/* Rockchip RK3588 / RK3588J GIC-600 (GICv3) base addresses */
+
+#define CONFIG_GICD_BASE              0xfe600000UL
+#define CONFIG_GICD_SIZE              0x00010000UL
+#define CONFIG_GICR_BASE              0xfe680000UL
+#define CONFIG_GICR_SIZE              0x00100000UL
+#define CONFIG_GICR_OFFSET            0x00020000UL
+#define RK3588_GICR_SELF_SIZE         0x00020000UL
+
+/* RK3588 24 MHz ARMv8 Generic Timer frequency */
+
+#define RK3588_TIMER_FREQ_HZ          24000000ULL
+#define RK3588_TIMER_TICKS_PER_US     24ULL
+
+#if defined(CONFIG_RK3588_JAILHOUSE_INMATE)
+#  ifndef CONFIG_RK3588_AMP_CORE_ID
+#    error "RK3588_JAILHOUSE_INMATE requires CONFIG_RK3588_AMP_CORE_ID (0..7)"
+#  endif
+
+#  define RK3588_AMP_CORE_ID          CONFIG_RK3588_AMP_CORE_ID
+#  define CONFIG_ARM64_EXPECTED_MPID  (CONFIG_RK3588_AMP_CORE_ID << 8)
+#  define RK3588_GICR_SELF_BASE \
+     (CONFIG_GICR_BASE + ((unsigned long)CONFIG_RK3588_AMP_CORE_ID * \
+                          CONFIG_GICR_OFFSET))
+#  define GICR_SELF_BASE              RK3588_GICR_SELF_BASE
+#endif
+
+#ifdef __ASSEMBLY__
+#  define CONFIG_RAMBANK1_ADDR        CONFIG_RAM_START
+#  define CONFIG_RAMBANK1_SIZE        CONFIG_RAM_SIZE
+#  define CONFIG_LOAD_BASE            CONFIG_RAM_START
+#else
+#  define CONFIG_RAMBANK1_ADDR        ((uintptr_t)CONFIG_RAM_START)
+#  define CONFIG_RAMBANK1_SIZE        ((size_t)CONFIG_RAM_SIZE)
+#  define CONFIG_LOAD_BASE            ((uintptr_t)CONFIG_RAM_START)
+#endif
+
+/* RK3588 is an ARMv8.2-A DynamIQ SoC (MT=1): core number 0..7 lives in Aff1
+ * (MPIDR_EL1[15:8]), while Aff0 ([7:0]) is 0 on all 8 cores.
  */
 
-#define CONFIG_GICD_BASE          0xfe600000
-#define CONFIG_GICD_SIZE          0x00010000
-#define CONFIG_GICR_BASE          0xfe680000
-#define CONFIG_GICR_SIZE          0x00100000
-#define CONFIG_GICR_OFFSET        0x20000
-
-/* U-Boot relocates the ARM64 Image from kernel_addr_r to 0x02080000.  The
- * initial port uses the 512 MiB window validated on the 4 GiB board.
- */
-
-#define CONFIG_RAMBANK1_ADDR      CONFIG_RAM_START
-#define CONFIG_RAMBANK1_SIZE      CONFIG_RAM_SIZE
-
-/* The UART register window is 0x100 bytes in the upstream device tree.  The
- * MMU maps it as one 4 KiB page, its minimum mapping granularity.
- */
-
-#define RK3588_UART_MMU_SIZE      0x1000
-
-/* Address at which U-Boot enters NuttX after Image relocation. */
-
-#define CONFIG_LOAD_BASE          CONFIG_RAM_START
-
-#define MPID_TO_CLUSTER_ID(mpid)  ((mpid) & ~0xff)
+#define MPID_TO_CORE(mpid)            (((mpid) >> 8) & 0xff)
+#define MPID_TO_CLUSTER_ID(mpid)      ((mpid) & ~0xffUL)
 
 /****************************************************************************
  * Assembly Macros
@@ -71,7 +86,7 @@
 
 .macro  get_cpu_id xreg0
   mrs    \xreg0, mpidr_el1
-  ubfx   \xreg0, \xreg0, #0, #8
+  ubfx   \xreg0, \xreg0, #8, #8
 .endm
 
 #endif /* __ASSEMBLY__ */

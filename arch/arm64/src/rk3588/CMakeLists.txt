@@ -22,6 +22,18 @@
 
 set(SRCS rk3588_boot.c rk3588_serial.c)
 
+if(CONFIG_RK3588_JAILHOUSE_INMATE)
+  list(APPEND SRCS rk3588_allocateheap.c)
+endif()
+
+if(CONFIG_RK3588_SPI)
+  list(APPEND SRCS rk3588_spi.c)
+endif()
+
+if(CONFIG_RK3588_PCIE2X1L2)
+  list(APPEND SRCS rk3588_pcie.c)
+endif()
+
 if(CONFIG_ARCH_EARLY_PRINT)
   list(APPEND SRCS rk3588_lowputc.S)
 endif()

@@ -29,8 +29,14 @@
 
 #include <nuttx/config.h>
 
+#ifndef __ASSEMBLY__
+#  include <stddef.h>
+#  include <stdint.h>
+#  include <nuttx/compiler.h>
+#endif
+
 /****************************************************************************
- * Public Function Prototypes
+ * Public Types & Data
  ****************************************************************************/
 
 #ifndef __ASSEMBLY__
@@ -44,8 +50,45 @@ extern "C"
 #  define EXTERN extern
 #endif
 
+struct rk3588_amp_memmap_s
+{
+  uintptr_t ddr_base;
+  uintptr_t ddr_end;
+  size_t    ddr_size;
+  uintptr_t pdma_nc_base;
+  size_t    pdma_nc_size;
+  uintptr_t sram_base;
+  size_t    sram_size;
+  uintptr_t sram_shmem_base;
+  size_t    sram_shmem_size;
+  uintptr_t shmem_linux_base;
+  size_t    shmem_linux_size;
+  uintptr_t shmem_peer_base;
+  size_t    shmem_peer_size;
+};
+
+#ifdef CONFIG_RK3588_JAILHOUSE_INMATE
+extern const struct rk3588_amp_memmap_s g_rk3588_amp_memmap;
+#endif
+
+/****************************************************************************
+ * Public Function Prototypes
+ ****************************************************************************/
+
 void rk3588_memory_initialize(void);
 void rk3588_board_initialize(void);
+
+/* Configure an RK3588 IOMUX pin encoded via <arch/chip/pinmap.h>.
+ * Under CONFIG_RK3588_JAILHOUSE_INMATE, the shared BUS_IOC/PMU_IOC pinmux
+ * controller is owned by the Linux Root Cell pinctrl hog and is unmapped
+ * in Stage-2, so this helper is an explicit no-op to prevent Stage-2 faults.
+ */
+
+static inline int rk3588_configpin(uint32_t pinset)
+{
+  UNUSED(pinset);
+  return 0;
+}
 
 #undef EXTERN
 #if defined(__cplusplus)

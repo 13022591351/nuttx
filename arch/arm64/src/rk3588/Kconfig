@@ -4,4 +4,178 @@
 #
 
 if ARCH_CHIP_RK3588
+
+config RK3588_JAILHOUSE_INMATE
+	bool "RK3588 Jailhouse EL1h AMP Inmate Mode"
+	default n
+	select ARM64_JAILHOUSE_INMATE
+	---help---
+		Run NuttX as a single-core (CONFIG_SMP=n) EL1h Jailhouse Hypervisor
+		inmate on any Rockchip RK3588 / RK3588J physical CPU core (CPU 0..7).
+		Memory layout (DDR, private/shared System SRAM, Linux/Peer shared
+		memory) is constrained 100% by the board linker script (.ld).
+
+if RK3588_JAILHOUSE_INMATE
+
+choice
+	prompt "RK3588 Jailhouse AMP Physical Core"
+	default RK3588_AMP_CPU6
+
+config RK3588_AMP_CPU0
+	bool "CPU 0 (MPIDR 0x0000, Cortex-A55 LittleCore #0)"
+
+config RK3588_AMP_CPU1
+	bool "CPU 1 (MPIDR 0x0100, Cortex-A55 LittleCore #1)"
+
+config RK3588_AMP_CPU2
+	bool "CPU 2 (MPIDR 0x0200, Cortex-A55 LittleCore #2)"
+
+config RK3588_AMP_CPU3
+	bool "CPU 3 (MPIDR 0x0300, Cortex-A55 LittleCore #3)"
+
+config RK3588_AMP_CPU4
+	bool "CPU 4 (MPIDR 0x0400, Cortex-A76 BigCore0 #0)"
+
+config RK3588_AMP_CPU5
+	bool "CPU 5 (MPIDR 0x0500, Cortex-A76 BigCore0 #1)"
+
+config RK3588_AMP_CPU6
+	bool "CPU 6 (MPIDR 0x0600, Cortex-A76 BigCore1 #0)"
+
+config RK3588_AMP_CPU7
+	bool "CPU 7 (MPIDR 0x0700, Cortex-A76 BigCore1 #1)"
+
+endchoice # RK3588 Jailhouse AMP Physical Core
+
+config RK3588_AMP_CORE_ID
+	int
+	range 0 7
+	default 0 if RK3588_AMP_CPU0
+	default 1 if RK3588_AMP_CPU1
+	default 2 if RK3588_AMP_CPU2
+	default 3 if RK3588_AMP_CPU3
+	default 4 if RK3588_AMP_CPU4
+	default 5 if RK3588_AMP_CPU5
+	default 6 if RK3588_AMP_CPU6
+	default 7 if RK3588_AMP_CPU7
+
+endif # RK3588_JAILHOUSE_INMATE
+
+menu "RK3588 Peripheral Support"
+
+config RK3588_UART
+	bool
+	default n
+	select 16550_UART
+	select ARCH_HAVE_16550_REG32_MMIO
+	select SERIAL_UART_ARCH_MMIO
+	select 16550_WAIT_LCR
+	select 16550_SET_MCR_OUT2
+	select 16550_RXERR_SQUELCH if SCHED_LPWORK
+	select ARCH_HAVE_SERIAL_TERMIOS
+
+config RK3588_UART0
+	bool "UART0"
+	default n
+	select RK3588_UART
+	select UART0_SERIALDRIVER
+
+config RK3588_UART1
+	bool "UART1"
+	default n
+	select RK3588_UART
+	select UART1_SERIALDRIVER
+
+config RK3588_UART2
+	bool "UART2"
+	default n
+	select RK3588_UART
+	select UART2_SERIALDRIVER
+
+config RK3588_UART3
+	bool "UART3"
+	default n
+	select RK3588_UART
+	select UART3_SERIALDRIVER
+
+config RK3588_UART4
+	bool "UART4"
+	default n
+	select RK3588_UART
+	select UART4_SERIALDRIVER
+
+config RK3588_UART5
+	bool "UART5"
+	default n
+	select RK3588_UART
+	select UART5_SERIALDRIVER
+
+config RK3588_UART6
+	bool "UART6"
+	default n
+	select RK3588_UART
+	select UART6_SERIALDRIVER
+
+config RK3588_UART7
+	bool "UART7"
+	default n
+	select RK3588_UART
+	select UART7_SERIALDRIVER
+
+config RK3588_UART8
+	bool "UART8"
+	default n
+	select RK3588_UART
+	select UART8_SERIALDRIVER
+
+config RK3588_UART9
+	bool "UART9"
+	default n
+	select RK3588_UART
+	select UART9_SERIALDRIVER
+
+config RK3588_SPI
+	bool "Rockchip RK3588 SPI Master Controller (FIFO PIO + IRQ)"
+	default n
+	select SPI
+	select SPI_EXCHANGE
+	---help---
+		Enable standard NuttX SPI Master controller driver (rk3588_spi)
+		using 64-entry hardware FIFOs and GIC SPI interrupts (DMACR=0,
+		never touching the shared PL330 DMAC).
+
+if RK3588_SPI
+
+config RK3588_SPI0
+	bool "SPI0"
+	default n
+
+config RK3588_SPI1
+	bool "SPI1"
+	default n
+
+config RK3588_SPI2
+	bool "SPI2"
+	default n
+
+config RK3588_SPI3
+	bool "SPI3"
+	default n
+
+config RK3588_SPI4
+	bool "SPI4"
+	default n
+
+endif # RK3588_SPI
+
+config RK3588_PCIE2X1L2
+	bool "RK3588 PCIe 2.0 x1 Lane2 (pcie2x1l2) Root Complex Controller"
+	default n
+	---help---
+		Enable generic RK3588 pcie2x1l2 DesignWare PCIe 2.0 x1 Root Complex
+		driver (Legacy INTx INTID 282). Keep disabled on carrier boards that
+		do not assign pcie2x1l2 to this Jailhouse inmate cell.
+
+endmenu # RK3588 Peripheral Support
+
 endif # ARCH_CHIP_RK3588
