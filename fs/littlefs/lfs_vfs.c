@@ -55,6 +55,10 @@
 #  error littlefs requires CONFIG_C99_BOOL to be selected
 #endif
 
+#ifdef CONFIG_ARCH_DCACHE
+#  define LFS_DMA_ALIGN 64U
+#endif
+
 /****************************************************************************
  * Private Types
  ****************************************************************************/
@@ -84,6 +88,10 @@ struct littlefs_mountpt_s
   struct lfs_config     cfg;
   struct lfs            lfs;
   bool                  readonly;
+#ifdef CONFIG_ARCH_DCACHE
+  FAR uint8_t          *dma_buf;
+  size_t                dma_buf_bytes;
+#endif
 };
 
 /* NuttX specific file attributes.
@@ -1075,6 +1083,8 @@ static int littlefs_fstat(FAR const struct file *filep, FAR struct stat *buf)
   buf->st_mtim.tv_nsec = attr.at_mtim % 1000000000ull;
   buf->st_ctim.tv_sec  = attr.at_ctim / 1000000000ull;
   buf->st_ctim.tv_nsec = attr.at_ctim % 1000000000ull;
+#else
+  buf->st_mode         = S_IRWXG | S_IRWXU | S_IRWXO | S_IFREG;
 #endif /* CONFIG_FS_LITTLEFS_ATTR_UPDATE */
   buf->st_blksize      = fs->cfg.block_size;
   buf->st_blocks       = (buf->st_size + buf->st_blksize - 1) /
@@ -1439,22 +1449,93 @@ static int littlefs_read_block(FAR const struct lfs_config *c,
   FAR struct littlefs_mountpt_s *fs = c->context;
   FAR struct mtd_geometry_s *geo = &fs->geo;
   FAR struct inode *drv = fs->drv;
+  lfs_block_t start_blk;
+  lfs_size_t nblks;
+#ifdef CONFIG_ARCH_DCACHE
+  bool need_bounce;
+#endif
   int ret;
 
-  block = (block * c->block_size + off) / geo->blocksize;
-  size  = size / geo->blocksize;
+  start_blk = (block * c->block_size + off) / geo->blocksize;
+  nblks     = size / geo->blocksize;
 
+#ifdef CONFIG_ARCH_DCACHE
+  need_bounce = (((uintptr_t)buffer & (LFS_DMA_ALIGN - 1U)) != 0U) ||
+                ((size & (LFS_DMA_ALIGN - 1U)) != 0U);
+
+  if (!need_bounce)
+    {
+      if (INODE_IS_MTD(drv))
+        {
+          ret = MTD_BREAD(drv->u.i_mtd, start_blk, nblks, buffer);
+        }
+      else
+        {
+          ret = drv->u.i_bops->read(drv, buffer, start_blk, nblks);
+          if (ret == -EFAULT && fs->dma_buf != NULL)
+            {
+              need_bounce = true;
+            }
+        }
+    }
+
+  if (need_bounce)
+    {
+      FAR uint8_t *dst = (FAR uint8_t *)buffer;
+      lfs_size_t max_chunk_blks;
+      lfs_size_t done = 0;
+
+      if (fs->dma_buf == NULL || fs->dma_buf_bytes < geo->blocksize)
+        {
+          return -ENOMEM;
+        }
+
+      max_chunk_blks = fs->dma_buf_bytes / geo->blocksize;
+      ret = OK;
+
+      while (done < nblks)
+        {
+          lfs_size_t chunk = nblks - done;
+
+          if (chunk > max_chunk_blks)
+            {
+              chunk = max_chunk_blks;
+            }
+
+          if (INODE_IS_MTD(drv))
+            {
+              ret = MTD_BREAD(drv->u.i_mtd, start_blk + done, chunk,
+                              fs->dma_buf);
+            }
+          else
+            {
+              ret = drv->u.i_bops->read(drv, fs->dma_buf,
+                                        start_blk + done, chunk);
+            }
+
+          if (ret < 0)
+            {
+              break;
+            }
+
+          memcpy(dst + done * geo->blocksize, fs->dma_buf,
+                 chunk * geo->blocksize);
+          done += chunk;
+        }
+    }
+#else
   if (INODE_IS_MTD(drv))
     {
-      ret = MTD_BREAD(drv->u.i_mtd, block, size, buffer);
+      ret = MTD_BREAD(drv->u.i_mtd, start_blk, nblks, buffer);
     }
   else
     {
-      ret = drv->u.i_bops->read(drv, buffer, block, size);
+      ret = drv->u.i_bops->read(drv, buffer, start_blk, nblks);
     }
+#endif
 
 #ifdef CONFIG_FS_LITTLEFS_DEBUG
-  littlefs_check(drv, block, size, buffer, geo);
+  littlefs_check(drv, start_blk, nblks, buffer, geo);
 #endif
   return ret >= 0 ? OK : ret;
 }
@@ -1470,6 +1551,11 @@ static int littlefs_write_block(FAR const struct lfs_config *c,
   FAR struct littlefs_mountpt_s *fs = c->context;
   FAR struct mtd_geometry_s *geo = &fs->geo;
   FAR struct inode *drv = fs->drv;
+  lfs_block_t start_blk;
+  lfs_size_t nblks;
+#ifdef CONFIG_ARCH_DCACHE
+  bool need_bounce;
+#endif
   int ret;
 
   if (fs->readonly)
@@ -1477,20 +1563,87 @@ static int littlefs_write_block(FAR const struct lfs_config *c,
       return -EROFS;
     }
 
-  block = (block * c->block_size + off) / geo->blocksize;
-  size  = size / geo->blocksize;
+  start_blk = (block * c->block_size + off) / geo->blocksize;
+  nblks     = size / geo->blocksize;
 
+#ifdef CONFIG_ARCH_DCACHE
+  need_bounce = (((uintptr_t)buffer & (LFS_DMA_ALIGN - 1U)) != 0U) ||
+                ((size & (LFS_DMA_ALIGN - 1U)) != 0U);
+
+  if (!need_bounce)
+    {
+      if (INODE_IS_MTD(drv))
+        {
+          ret = MTD_BWRITE(drv->u.i_mtd, start_blk, nblks, buffer);
+        }
+      else
+        {
+          ret = drv->u.i_bops->write(drv, buffer, start_blk, nblks);
+          if (ret == -EFAULT && fs->dma_buf != NULL)
+            {
+              need_bounce = true;
+            }
+        }
+    }
+
+  if (need_bounce)
+    {
+      FAR const uint8_t *src = (FAR const uint8_t *)buffer;
+      lfs_size_t max_chunk_blks;
+      lfs_size_t done = 0;
+
+      if (fs->dma_buf == NULL || fs->dma_buf_bytes < geo->blocksize)
+        {
+          return -ENOMEM;
+        }
+
+      max_chunk_blks = fs->dma_buf_bytes / geo->blocksize;
+      ret = OK;
+
+      while (done < nblks)
+        {
+          lfs_size_t chunk = nblks - done;
+
+          if (chunk > max_chunk_blks)
+            {
+              chunk = max_chunk_blks;
+            }
+
+          memcpy(fs->dma_buf, src + done * geo->blocksize,
+                 chunk * geo->blocksize);
+
+          if (INODE_IS_MTD(drv))
+            {
+              ret = MTD_BWRITE(drv->u.i_mtd, start_blk + done, chunk,
+                               fs->dma_buf);
+            }
+          else
+            {
+              ret = drv->u.i_bops->write(drv, fs->dma_buf,
+                                         start_blk + done, chunk);
+            }
+
+          if (ret < 0)
+            {
+              break;
+            }
+
+          done += chunk;
+        }
+    }
+#else
   if (INODE_IS_MTD(drv))
     {
-      ret = MTD_BWRITE(drv->u.i_mtd, block, size, buffer);
+      ret = MTD_BWRITE(drv->u.i_mtd, start_blk, nblks, buffer);
     }
   else
     {
-      ret = drv->u.i_bops->write(drv, buffer, block, size);
+      ret = drv->u.i_bops->write(drv, buffer, start_blk, nblks);
     }
+#endif
 
 #ifdef CONFIG_FS_LITTLEFS_DEBUG
-  littlefs_check(drv, block, size, buffer, geo);
+  littlefs_check(drv, start_blk, nblks, buffer, geo);
 #endif
   return ret >= 0 ? OK : ret;
 }
@@ -1664,13 +1817,17 @@ static int littlefs_bind(FAR struct inode *driver, FAR const void *data,
           FAR const char *end = strchrnul(p, ',');
           size_t len = end - p;
 
-          if (strncmp(p, "autoformat", len) == 0)
+          if (len == 10 && strncmp(p, "autoformat", len) == 0)
             {
               autoformat = true;
             }
-          else if (strncmp(p, "forceformat", len) == 0)
+          else if (len == 11 && strncmp(p, "forceformat", len) == 0)
             {
               forceformat = true;
+            }
+          else if (len == 2 && strncmp(p, "ro", len) == 0)
+            {
+              fs->readonly = true;
             }
           else
             {
@@ -1679,6 +1836,13 @@ static int littlefs_bind(FAR struct inode *driver, FAR const void *data,
 
           p = (*end != '\0') ? end + 1 : end;
         }
+    }
+
+  if (block_size_factor <= 0 || fs->geo.blocksize == 0 ||
+      fs->geo.erasesize == 0)
+    {
+      ret = -EINVAL;
+      goto errout_with_fs;
     }
 
   /* Initialize lfs_config structure */
@@ -1697,6 +1861,45 @@ static int littlefs_bind(FAR struct inode *driver, FAR const void *data,
   fs->cfg.block_cycles   = CONFIG_FS_LITTLEFS_BLOCK_CYCLE;
   fs->cfg.cache_size     = fs->geo.blocksize *
                            CONFIG_FS_LITTLEFS_CACHE_SIZE_FACTOR;
+
+  /* Auto-scale block_size up to a multiple of cache_size on small-sector
+   * MTD devices (e.g. 512 B SPI FRAM / 512 B NOR sector) so LittleFS's
+   * block_size % cache_size == 0 invariant always holds.
+   */
+
+  if (fs->cfg.cache_size > 0 && fs->cfg.block_size < fs->cfg.cache_size)
+    {
+      lfs_size_t mult = (fs->cfg.cache_size + fs->cfg.block_size - 1) /
+                        fs->cfg.block_size;
+      fs->cfg.block_size  *= mult;
+      fs->cfg.block_count /= mult;
+    }
+
+  if (fs->cfg.cache_size == 0 ||
+      (fs->cfg.block_size % fs->cfg.cache_size) != 0 ||
+      fs->cfg.block_count < 2)
+    {
+      ret = -EINVAL;
+      goto errout_with_fs;
+    }
+
+#ifdef CONFIG_ARCH_DCACHE
+  fs->dma_buf_bytes = (fs->cfg.cache_size + (LFS_DMA_ALIGN - 1U)) &
+                      ~(size_t)(LFS_DMA_ALIGN - 1U);
+  if (fs->dma_buf_bytes < ((fs->geo.blocksize + (LFS_DMA_ALIGN - 1U)) &
+                           ~(size_t)(LFS_DMA_ALIGN - 1U)))
+    {
+      fs->dma_buf_bytes = (fs->geo.blocksize + (LFS_DMA_ALIGN - 1U)) &
+                          ~(size_t)(LFS_DMA_ALIGN - 1U);
+    }
+
+  fs->dma_buf = fs_heap_memalign(LFS_DMA_ALIGN, fs->dma_buf_bytes);
+  if (fs->dma_buf == NULL)
+    {
+      ret = -ENOMEM;
+      goto errout_with_fs;
+    }
+#endif
 
 #if CONFIG_FS_LITTLEFS_LOOKAHEAD_SIZE == 0
   fs->cfg.lookahead_size = lfs_min(lfs_alignup(fs->cfg.block_count, 64) / 8,
@@ -1724,17 +1927,14 @@ static int littlefs_bind(FAR struct inode *driver, FAR const void *data,
         }
     }
 
-  if (data && !strcmp(data, "ro"))
-    {
-      fs->readonly = true;
-    }
-
   ret = littlefs_convert_result(lfs_mount(&fs->lfs, &fs->cfg));
   if (ret < 0)
     {
-      /* Auto format the device if -o autoformat */
+      /* Auto format the device if -o autoformat (including superblock
+       * geometry/version mismatch -EINVAL as well as corrupt -EFAULT)
+       */
 
-      if (ret != -EFAULT || !autoformat)
+      if ((ret != -EFAULT && ret != -EINVAL) || !autoformat)
         {
           goto errout_with_fs;
         }
@@ -1758,6 +1958,12 @@ static int littlefs_bind(FAR struct inode *driver, FAR const void *data,
   return OK;
 
 errout_with_fs:
+#ifdef CONFIG_ARCH_DCACHE
+  if (fs->dma_buf != NULL)
+    {
+      fs_heap_free(fs->dma_buf);
+    }
+#endif
   nxmutex_destroy(&fs->lock);
   fs_heap_free(fs);
 errout_with_block:
@@ -1817,6 +2023,12 @@ static int littlefs_unbind(FAR void *handle, FAR struct inode **driver,
 
       /* Release the mountpoint private data */
 
+#ifdef CONFIG_ARCH_DCACHE
+      if (fs->dma_buf != NULL)
+        {
+          fs_heap_free(fs->dma_buf);
+        }
+#endif
       nxmutex_destroy(&fs->lock);
       fs_heap_free(fs);
     }

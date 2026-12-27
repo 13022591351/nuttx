@@ -39,5 +39,11 @@
 
 #define LFS_ASSERT DEBUGASSERT
 
-#define LFS_MALLOC(sz) fs_heap_malloc(sz)
+#ifdef CONFIG_ARCH_DCACHE
+#  define LFS_DMA_ALIGN      64U
+#  define LFS_DMA_ROUND(sz)  ((((size_t)(sz) > 0U ? (size_t)(sz) : 1U) + (LFS_DMA_ALIGN - 1U)) & ~(size_t)(LFS_DMA_ALIGN - 1U))
+#  define LFS_MALLOC(sz)     fs_heap_memalign(LFS_DMA_ALIGN, LFS_DMA_ROUND(sz))
+#else
+#  define LFS_MALLOC(sz)     fs_heap_malloc(sz)
+#endif
 #define LFS_FREE(p) fs_heap_free(p)

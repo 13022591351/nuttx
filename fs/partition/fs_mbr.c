@@ -112,7 +112,11 @@ int parse_mbr_partition(FAR struct partition_state_s *state,
   int i;
 
   num = (MBR_SIZE + state->blocksize - 1) / state->blocksize;
+#ifdef CONFIG_ARCH_DCACHE
+  buffer = fs_heap_memalign(64, (((size_t)num * state->blocksize) + 63U) & ~(size_t)63U);
+#else
   buffer = fs_heap_malloc(num * state->blocksize);
+#endif
   if (!buffer)
     {
       return -ENOMEM;
